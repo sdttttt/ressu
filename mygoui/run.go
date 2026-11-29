@@ -142,7 +142,7 @@ func Run() {
 	app.WhenReady(func() {
 		prefs := st.Prefs()
 		nativeUI.ApplyTheme(prefs.Theme)
-		setMenu(actions)
+		setMenu(actions, help.Show)
 		about := newAboutInfo(app.Version())
 		if _, err := openWindow(statusModel, pageReady, func() {
 			if !prefs.RefreshOnStart {

@@ -9,6 +9,8 @@ import (
 )
 
 // setMenu removes the native menu bar, so no menu row sits above the page.
-func setMenu(_ *app.App) {
+// showHelp opens the native keyboard shortcut modal; without a menu bar it
+// stays behind the window shortcuts.
+func setMenu(_ *app.App, _ func()) {
 	mygo.App.SetMenu(nil)
 }

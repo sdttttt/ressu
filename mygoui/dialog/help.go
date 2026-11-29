@@ -21,7 +21,8 @@ var helpShortcuts = []helpShortcut{
 	{key: "v", description: "在浏览器中打开原文"},
 	{key: "h", description: "上一个订阅源"},
 	{key: "l", description: "下一个订阅源"},
-	{key: "?", description: "显示快捷键帮助"},
+	{key: "?", description: "在阅读区显示快捷键帮助"},
+	{key: "Cmd/Ctrl+/", description: "在任意位置显示快捷键帮助"},
 }
 
 // Help renders the native keyboard shortcut modal.

@@ -10,7 +10,7 @@ import (
 
 // installMenuShortcuts registers the accelerators the macOS menu bar provides,
 // since other platforms have no native menu row.
-func installMenuShortcuts(c *ui.Context, actions *app.App) {
+func installMenuShortcuts(c *ui.Context, actions *app.App, showHelp func()) {
 	if actions == nil || c.FocusTakesText() {
 		return
 	}
@@ -21,4 +21,5 @@ func installMenuShortcuts(c *ui.Context, actions *app.App) {
 	c.OnWindowShortcut(ui.Ctrl, ui.KeyComma, func() {
 		actions.OpenSettings(app.NewWindowHandle(nil))
 	})
+	c.OnWindowShortcut(ui.Ctrl, ui.KeySlash, showHelp)
 }

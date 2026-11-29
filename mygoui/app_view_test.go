@@ -56,3 +56,21 @@ func TestAppViewRendersNativeHelpAndFeedShortcuts(t *testing.T) {
 		t.Fatal("next feed selection was not reported")
 	}
 }
+
+// TestAppViewShowsHelpForRebuiltQuestionMark covers the Shift+/ key an input
+// method rebuilds outside text fields: the character is stripped, so the
+// event carries no logical key and only the physical slash key. The window
+// shortcut on that shape opens the help modal wherever the focus is.
+func TestAppViewShowsHelpForRebuiltQuestionMark(t *testing.T) {
+	help := appdialog.NewHelp(func() guitheme.Appearance {
+		return guitheme.Appearance{Theme: "system", FontSize: "small"}
+	})
+	view := NewAppView(app.NewStatusModel(""), func() {}, nil, nil, help, nil, nil, nil, nil)
+	tester := ui.NewTester(view.View, 900, 600)
+	tester.Frame()
+	tester.KeyAt(ui.Shift, ui.KeySlash)
+	tester.Frame()
+	if !tester.HasText("快捷键") || !tester.HasText("上一个订阅源") {
+		t.Fatal("rebuilt ? key did not show the help modal")
+	}
+}

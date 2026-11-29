@@ -124,10 +124,17 @@ func (a *AppView) installShortcuts(c *ui.Context) {
 	}
 	if a.help != nil {
 		c.OnWindowShortcut(ui.Shift, ui.KeySlash, a.help.Show)
+		// An input method rebuilds Shift+/ outside text fields with the
+		// character stripped: the event then carries no logical key, which
+		// no intact key produces with Shift alone, so it can only be a
+		// rebuilt question mark. Keyboard layouts whose letters the engine
+		// cannot name (as Cyrillic) produce the same shape; this reader
+		// targets CJK input methods, where the letters keep theirs.
+		c.OnWindowShortcut(ui.Shift, ui.KeyUnknown, a.help.Show)
 	}
 	if a.sidebar != nil {
 		c.OnWindowShortcut(0, ui.KeyH, func() { a.sidebar.SelectNeighbour(-1) })
 		c.OnWindowShortcut(0, ui.KeyL, func() { a.sidebar.SelectNeighbour(1) })
 	}
-	installMenuShortcuts(c, a.actions)
+	installMenuShortcuts(c, a.actions, a.help.Show)
 }
