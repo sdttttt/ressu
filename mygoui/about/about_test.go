@@ -30,6 +30,7 @@ func TestAboutViewRendersMetadata(t *testing.T) {
 		"邮箱",
 		"sendaihazuki@foxmail.com",
 		"听见了吗，那远方的汽笛声。",
+		"开源许可…",
 	} {
 		if !tester.HasText(want) {
 			t.Errorf("About window is missing %q", want)
@@ -37,6 +38,23 @@ func TestAboutViewRendersMetadata(t *testing.T) {
 	}
 	if tester.HasText("关闭") {
 		t.Error("About window still contains a close button")
+	}
+}
+
+func TestAboutLicensesButtonFiresCallback(t *testing.T) {
+	fired := false
+	view := &aboutView{
+		info:         Info{Version: "26.11.8"},
+		openLicenses: func() { fired = true },
+	}
+
+	tester := ui.NewTester(view.draw, aboutWidth, aboutHeight)
+	tester.Frame()
+	if err := tester.Click("开源许可…"); err != nil {
+		t.Fatalf("click licenses button: %v", err)
+	}
+	if !fired {
+		t.Fatal("clicking the licenses button did not fire the callback")
 	}
 }
 

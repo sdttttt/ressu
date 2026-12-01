@@ -47,6 +47,16 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
+      - name: Verify licenses.json is up to date
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bun scripts/generate-licenses.ts
+          if ! git diff --exit-code -- mygoui/about/licenses.json; then
+            echo "::error::mygoui/about/licenses.json is stale; run 'bun run generate:licenses' and commit the result" >&2
+            exit 1
+          fi
+
       - name: Go tests
         run: go test ./...
 

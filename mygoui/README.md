@@ -93,6 +93,11 @@ macOS 菜单；根包还做主窗布局、状态栏和 `NativeUI`；侧栏、文
 `core/app` 门面重导出的 `Date` 从 Go 的 `vcs.time` 读取，缺少 VCS 信息时回退到可执行文件的
 修改时间。
 
+窗口底部「开源许可…」按钮打开同包的 licenses 单例子窗口（`licenses.go`），左右分栏展示
+全部随程序分发的 Go 模块与前端依赖的许可证全文。数据来自经 go:embed 嵌入的
+`licenses.json`（生成物，需提交）：由 `bun run generate:licenses` 从 `go list -deps` 与
+`node_modules` 收集生成，CI 在 Linux 上重新生成并 diff 防止过期。
+
 ## 原生通知（dialog）
 
 - 页面不使用网页 toast。阅读页经 `Status.Notify` → `core/app.App.Notify` →

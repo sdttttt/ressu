@@ -26,7 +26,9 @@ Ressu 是一个免费的桌面 RSS 阅读器：Go 进程抓取、解析、持久
 - WebView 前端不得直接访问网络（`fetch`、`XMLHttpRequest`、`WebSocket`、`EventSource`）。
   新数据入口必须走 Go 绑定。唯一例外是开发期 vite dev server 自身的 HMR 通道，产物
   代码不得包含任何网络调用。
-- 不要手改生成物：`build/`、`.mygo/`、`webview/dist/`、`webview/src/mygo.ts`。
+- 不要手改生成物：`build/`、`.mygo/`、`webview/dist/`、`webview/src/mygo.ts`。唯一例外
+  是 `mygoui/about/licenses.json`（开源许可数据）：它是 go:embed 输入，必须提交入库；
+  依赖变更后用 `bun run generate:licenses` 重新生成，CI 会校验其未过期。
 - 只改与任务相关的代码。不要顺手修复无关失败，也不要在任务中新增 ESLint/Prettier 配置。
 - `gofmt` 必须干净（仓库带 `.golangci.yml`，启用 standard lint 集，外加 gosec、revive、
   unconvert、unparam、misspell、intrange、copyloopvar、usestdlibvars、wastedassign；
@@ -88,6 +90,7 @@ mygo.config.ts           MyGO CLI 配置（defineConfig 类型化；版本号取
 | `go vet ./...`       | Go 静态检查（三个 module 分别运行）                      |
 | `bun run typecheck`  | 前端 TS 类型检查（`tsc --noEmit`）                        |
 | `bun run build:web`  | 只构建前端到 `webview/dist`（调试用）                     |
+| `bun run generate:licenses` | 重新生成开源许可数据 `mygoui/about/licenses.json`（生成物，需提交） |
 | `bun run build` | 按 `buildCommand` 构建前端、内嵌并打包到 `build/`         |
 | `bunx mygo vet`   | MyGO 的 Go vet 与原生 UI 生命周期检查；未接入 CI          |
 

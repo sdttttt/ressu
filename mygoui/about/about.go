@@ -16,7 +16,7 @@ const (
 	aboutWidth = 440
 
 	// aboutHeight is the content height of the About window.
-	aboutHeight = 420
+	aboutHeight = 465
 )
 
 var aboutWindow struct {
@@ -48,6 +48,7 @@ func Open(parent *mygo.Window, info Info) {
 	aboutWindow.Unlock()
 
 	view := &aboutView{info: info}
+	view.openLicenses = func() { openLicenses(parent, info) }
 	window := appwindow.New(parent, mygo.WindowOptions{
 		Title:           "关于 Ressu",
 		Width:           aboutWidth,
@@ -75,6 +76,9 @@ func Open(parent *mygo.Window, info Info) {
 // aboutView draws the metadata in the About window.
 type aboutView struct {
 	info Info
+
+	// openLicenses shows the open-source licenses window; nil in tests.
+	openLicenses func()
 }
 
 // draw renders one frame of the About window.
@@ -93,6 +97,12 @@ func (a *aboutView) draw(c *ui.Context) {
 			ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
 			aboutField(c, theme, "邮箱", a.info.Email, "mailto:"+a.info.Email)
 			ui.Text(c, "听见了吗，那远方的汽笛声。").TextColor(theme.TextMuted)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1)
+				if ui.Button(c, "开源许可…").Clicked() && a.openLicenses != nil {
+					a.openLicenses()
+				}
+			})
 		})
 	})
 }
