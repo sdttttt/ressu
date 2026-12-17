@@ -20,7 +20,6 @@
 
 - [egoist/mygo](https://github.com/egoist/mygo)
 - [etcd-io/bbolt](https://github.com/etcd-io/bbolt)
-- ~~关于我在无意间被[codex](https://github.com/openai/codex)变成废柴这件事~~
 
 ## LICENSE
 
