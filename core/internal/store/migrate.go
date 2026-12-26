@@ -61,6 +61,11 @@ func migrate(tx *bolt.Tx) error {
 			return err
 		}
 	}
+	if version < 7 {
+		if _, err := tx.CreateBucketIfNotExists([]byte(tagsBucket)); err != nil {
+			return err
+		}
+	}
 	return put(settings, []byte(schemaVersionKey), currentSchemaVersion)
 }
 

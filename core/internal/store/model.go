@@ -52,22 +52,44 @@ type Enclosure struct {
 	Length int64  `json:"length"` // declared size in bytes, zero when unknown
 }
 
+// Tag is a user-defined label that groups posts. The name and the keywords
+// are fixed when the tag is created; the color is the only editable field.
+type Tag struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color"` // palette keyword defined by the interface
+	Keywords  []string  `json:"keywords"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// TagRef is a tag as a post summary shows it: the id and the display fields,
+// without the keywords or the timestamps.
+type TagRef struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Color string `json:"color"`
+}
+
 // Post is an item of a feed, with the HTML of its body.
 type Post struct {
-	FeedID      int64       `json:"feedId"`
-	GUID        string      `json:"guid"`
-	Title       string      `json:"title"`
-	URL         string      `json:"url"`
-	Author      string      `json:"author"`
-	Summary     string      `json:"summary"`
-	Content     string      `json:"content"`
-	Image       string      `json:"image"` // first loadable image of the body, empty when none
-	WordCount   int         `json:"wordCount"`
-	PublishedAt time.Time   `json:"publishedAt"`
-	FetchedAt   time.Time   `json:"fetchedAt"`
-	Read        bool        `json:"read"`
-	Starred     bool        `json:"starred"`
-	Enclosures  []Enclosure `json:"enclosures"`
+	FeedID      int64     `json:"feedId"`
+	GUID        string    `json:"guid"`
+	Title       string    `json:"title"`
+	URL         string    `json:"url"`
+	Author      string    `json:"author"`
+	Summary     string    `json:"summary"`
+	Content     string    `json:"content"`
+	Image       string    `json:"image"` // first loadable image of the body, empty when none
+	WordCount   int       `json:"wordCount"`
+	PublishedAt time.Time `json:"publishedAt"`
+	FetchedAt   time.Time `json:"fetchedAt"`
+	Read        bool      `json:"read"`
+	Starred     bool      `json:"starred"`
+	TagIDs      []int64   `json:"tagIds"` // tags attached by the user or by keyword rules
+	// Tags carries the registry entries the TagIDs point to. The store
+	// resolves it when a post is read; it is derived data, never persisted.
+	Tags       []TagRef    `json:"-"`
+	Enclosures []Enclosure `json:"enclosures"`
 }
 
 // ToSummary returns the post without its body, as lists show it.
@@ -85,6 +107,7 @@ func (p Post) ToSummary() PostSummary {
 		FetchedAt:   p.FetchedAt,
 		Read:        p.Read,
 		Starred:     p.Starred,
+		Tags:        p.Tags,
 	}
 }
 
@@ -102,6 +125,7 @@ type PostSummary struct {
 	FetchedAt   time.Time `json:"fetchedAt"`
 	Read        bool      `json:"read"`
 	Starred     bool      `json:"starred"`
+	Tags        []TagRef  `json:"tags"` // resolved from the tag registry; empty once the tags are gone
 }
 
 // PostSkim is a Post without its body, as list queries decode it. Skipping
@@ -120,11 +144,30 @@ type PostSkim struct {
 	FetchedAt   time.Time `json:"fetchedAt"`
 	Read        bool      `json:"read"`
 	Starred     bool      `json:"starred"`
+	TagIDs      []int64   `json:"tagIds"`
+	// Tags carries the registry entries the TagIDs point to. The store
+	// resolves it when the skims are read; it is derived data, never stored.
+	Tags []TagRef `json:"-"`
 }
 
-// ToSummary returns the post without its body, as lists show it.
+// ToSummary returns the post without its body, as lists show it. The tags
+// were resolved by the store when the skim was read.
 func (p PostSkim) ToSummary() PostSummary {
-	return PostSummary(p)
+	return PostSummary{
+		FeedID:      p.FeedID,
+		GUID:        p.GUID,
+		Title:       p.Title,
+		URL:         p.URL,
+		Author:      p.Author,
+		Summary:     p.Summary,
+		Image:       p.Image,
+		WordCount:   p.WordCount,
+		PublishedAt: p.PublishedAt,
+		FetchedAt:   p.FetchedAt,
+		Read:        p.Read,
+		Starred:     p.Starred,
+		Tags:        p.Tags,
+	}
 }
 
 // Theme values of Prefs.Theme.

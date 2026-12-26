@@ -22,6 +22,7 @@ const (
 	postsBucket      = "posts"
 	iconsBucket      = "icons"
 	tombstonesBucket = "tombstones"
+	tagsBucket       = "tags"
 	settingsBucket   = "settings"
 	prefsKey         = "prefs"
 	feedOrderKey     = "feedOrder"
@@ -31,7 +32,7 @@ const (
 )
 
 // currentSchemaVersion marks the newest data layout and cleanup behavior.
-const currentSchemaVersion = 6
+const currentSchemaVersion = 7
 
 // maxIconBytes bounds the raw image kept in the local cache.
 const maxIconBytes = 256 << 10
@@ -42,13 +43,15 @@ var (
 	ErrDuplicate = errors.New("this feed is already subscribed")
 )
 
-// Store keeps the subscriptions and the preferences in memory, and the posts
-// of every feed in a bbolt database. Every method is safe for concurrent use.
+// Store keeps the subscriptions, the tags and the preferences in memory, and
+// the posts of every feed in a bbolt database. Every method is safe for
+// concurrent use.
 type Store struct {
 	db *bolt.DB
 
 	mu    sync.Mutex
 	feeds []Feed
+	tags  []Tag
 	prefs Prefs
 }
 
@@ -108,6 +111,23 @@ func (s *Store) init(tx *bolt.Tx) error {
 			return err
 		}
 		s.feeds = append(s.feeds, f)
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	// Load the tag registry into memory. Tag ids are encoded big-endian, so
+	// the bucket iterates in creation order.
+	tags := tx.Bucket([]byte(tagsBucket))
+	if tags == nil {
+		return errors.New("tags bucket is missing")
+	}
+	if err := tags.ForEach(func(_, value []byte) error {
+		var t Tag
+		if err := json.Unmarshal(value, &t); err != nil {
+			return err
+		}
+		s.tags = append(s.tags, t)
 		return nil
 	}); err != nil {
 		return err
@@ -486,6 +506,7 @@ func (s *Store) Posts(feedID int64) ([]Post, error) {
 	}); err != nil {
 		return nil, err
 	}
+	s.resolvePostTags(posts)
 	slices.SortStableFunc(posts, byPublishedDesc)
 	return posts, nil
 }
@@ -500,6 +521,7 @@ func (s *Store) PostSkims(feedID int64) ([]PostSkim, error) {
 	}); err != nil {
 		return nil, err
 	}
+	s.resolveSkimTags(posts)
 	slices.SortStableFunc(posts, byPublishedDescForSkim)
 	return posts, nil
 }
@@ -521,6 +543,7 @@ func (s *Store) AllPostSkims() ([]PostSkim, error) {
 	}); err != nil {
 		return nil, err
 	}
+	s.resolveSkimTags(posts)
 	slices.SortStableFunc(posts, byPublishedDescForSkim)
 	return posts, nil
 }
@@ -599,6 +622,7 @@ func (s *Store) AllPosts() ([]Post, error) {
 	}); err != nil {
 		return nil, err
 	}
+	s.resolvePostTags(posts)
 	slices.SortStableFunc(posts, byPublishedDesc)
 	return posts, nil
 }
@@ -621,7 +645,9 @@ func (s *Store) Post(feedID int64, guid string) (Post, error) {
 	if !found {
 		return Post{}, ErrNotFound
 	}
-	return post, nil
+	posts := []Post{post}
+	s.resolvePostTags(posts)
+	return posts[0], nil
 }
 
 // UpdatePost changes one post of a feed.
@@ -670,6 +696,11 @@ func (s *Store) UpdatePost(feedID int64, guid string, change func(*Post)) (Post,
 		return Post{}, err
 	}
 	s.feeds[i].Unread = unread
+	// The store lock is held, so the registry can be read directly. The
+	// resolved tags are derived data: only the post itself is stored.
+	if len(s.tags) > 0 {
+		updated.Tags = tagRefs(updated.TagIDs, tagMap(s.tags))
+	}
 	return updated, nil
 }
 
@@ -713,11 +744,11 @@ func (s *Store) MarkAllRead(feedID int64) (int, error) {
 }
 
 // MergePosts adds the incoming posts that are new, refreshes the ones that are
-// already stored while keeping their read and starred flags, the time they
-// were first fetched, and their publication time, and saves the feed's posts.
-// It returns how many posts were new. Posts cut by the retention limit are
-// remembered with their state: a later merge does not count them as new, and
-// they come back as they were once the limit has room for them.
+// already stored while keeping their read and starred flags, their tags, the
+// time they were first fetched, and their publication time, and saves the
+// feed's posts. It returns how many posts were new. Posts cut by the retention
+// limit are remembered with their state: a later merge does not count them as
+// new, and they come back as they were once the limit has room for them.
 func (s *Store) MergePosts(feedID int64, incoming []Post) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -754,6 +785,9 @@ func (s *Store) MergePosts(feedID int64, incoming []Post) (int, error) {
 				p.Read = kept.Read
 				p.Starred = kept.Starred
 				p.FetchedAt = kept.FetchedAt
+				// The tags survive a re-merge like the read and starred
+				// flags do: refreshes must not reset how posts are grouped.
+				p.TagIDs = kept.TagIDs
 				// A stored post keeps its publication time. A feed that
 				// re-dates an item, or gives it none, would otherwise move
 				// it to the top of the list on every refresh.

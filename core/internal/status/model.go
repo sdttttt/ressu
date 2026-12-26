@@ -208,10 +208,29 @@ func (m *Model) SetListPercent(percent float32) {
 	}
 }
 
+// samePost reports whether two summaries carry the same article and the same
+// state. It compares every field, tags included, standing in for the ==
+// that PostSummary lost when the resolved tags became a slice.
+func samePost(a, b store.PostSummary) bool {
+	return a.FeedID == b.FeedID &&
+		a.GUID == b.GUID &&
+		a.Title == b.Title &&
+		a.URL == b.URL &&
+		a.Author == b.Author &&
+		a.Summary == b.Summary &&
+		a.Image == b.Image &&
+		a.WordCount == b.WordCount &&
+		a.PublishedAt.Equal(b.PublishedAt) &&
+		a.FetchedAt.Equal(b.FetchedAt) &&
+		a.Read == b.Read &&
+		a.Starred == b.Starred &&
+		slices.Equal(a.Tags, b.Tags)
+}
+
 // SetCurrentPost tells native UI which article the reader selected.
 func (m *Model) SetCurrentPost(selection PostSelection, post store.PostSummary) {
 	m.mu.Lock()
-	changed := m.currentPost != selection || m.selectedPost != post
+	changed := m.currentPost != selection || !samePost(m.selectedPost, post)
 	m.currentPost = selection
 	m.selectedPost = post
 	callback := m.changed
