@@ -23,6 +23,7 @@ Ressu 阅读器的后端核心。
 | `service`     | 业务入口：订阅增删刷新、文章列表/搜索/分页、偏好、快照拼接      |
 | `app`         | 应用门面（入站端口）：界面能力的唯一入口、`UI` 接口与 DTO       |
 | `event`       | 统一事件 DTO 与串行发布器 Hub（sink 注入，发布者不带传输层）    |
+| `task`        | 后台任务队列：单消费者、交互插队、同 key 合并、按 key 取消      |
 | `status`      | 服务状态的内存镜像模型（供状态栏等只读消费）                    |
 | `logging`     | 可选的日志文件封装；`Debug` 仅在 `debug` build tag 下输出        |
 | `buildinfo`   | 从 Go 构建元数据读取构建日期，缺少 VCS 信息时回退可执行文件修改时间 |
@@ -81,6 +82,11 @@ Ressu 阅读器的后端核心。
   推给阅读层，不落库，重新打开文章时回落到订阅源提供的正文。
 - 事件由 `internal/event.Hub` 串行发布：先分配递增 `revision`、更新时间，再更新 `status.Model`
   镜像，最后交给 sink。任何改变订阅或未读状态的服务方法都应广播。
+- 后台任务经 `internal/task.Queue` 串行执行：单消费者 goroutine，`SubmitInteractive` 插队到
+  背景任务之前，同 key 的任务在 running 或 pending 时合并（重复提交被丢弃），`Cancel` 按
+  key 取消 running（经其 context）或直接移除 pending；任务 panic 不影响后续任务。任务生命
+  周期广播 `task.started`/`task.progress`/`task.finished`（载荷 `TaskState`，finished 的
+  非空 `Err` 是失败或取消文案），关闭队列时 pending 任务丢弃且不发事件。
 
 ## 持久化
 

@@ -37,6 +37,9 @@ func TestEventValidate(t *testing.T) {
 		{"post selected", Event{EID: EventPostSelected, PostSelection: postSelection, Post: post}, true},
 		{"post updated", Event{EID: EventPostUpdated, Post: post}, true},
 		{"post fulltext", Event{EID: EventPostFullText, FullText: &FullText{FeedID: 1, GUID: "g", Content: "c"}}, true},
+		{"task started", Event{EID: EventTaskStarted, Task: &TaskState{Key: "refresh"}}, true},
+		{"task progress", Event{EID: EventTaskProgress, Task: &TaskState{Key: "refresh", Done: 1, Total: 3}}, true},
+		{"task finished", Event{EID: EventTaskFinished, Task: &TaskState{Key: "refresh", Total: 3, Err: "cancelled"}}, true},
 		{"missing sync", Event{EID: EventSyncStarted}, false},
 		{"missing feeds", Event{EID: EventFeedsChanged}, false},
 		{"missing posts", Event{EID: EventPostsChanged}, false},
@@ -51,6 +54,8 @@ func TestEventValidate(t *testing.T) {
 		{"empty post update", Event{EID: EventPostUpdated, Post: &store.PostSummary{FeedID: 1}}, false},
 		{"missing post fulltext", Event{EID: EventPostFullText}, false},
 		{"empty post fulltext", Event{EID: EventPostFullText, FullText: &FullText{FeedID: 1}}, false},
+		{"missing task", Event{EID: EventTaskStarted}, false},
+		{"empty task key", Event{EID: EventTaskFinished, Task: &TaskState{}}, false},
 		{"unknown", Event{EID: EventID("unknown")}, false},
 	}
 
@@ -156,7 +161,7 @@ func TestHubUpdatesModelAndStampsEvents(t *testing.T) {
 		t.Errorf("snapshot selection = %+v", snapshot.Selection)
 	}
 	if snapshot.Posts != nil || snapshot.Tags != nil || snapshot.Prefs != nil ||
-		snapshot.PostSelection != nil || snapshot.Post != nil {
+		snapshot.PostSelection != nil || snapshot.Post != nil || snapshot.Task != nil {
 		t.Errorf("snapshot carried transient state: %+v", snapshot)
 	}
 
@@ -244,6 +249,40 @@ func TestHubPublishesTagsChanged(t *testing.T) {
 	}
 	if e.Revision != 1 {
 		t.Errorf("revision = %d, want 1", e.Revision)
+	}
+}
+
+func TestHubPublishesTaskEvents(t *testing.T) {
+	var emitted []Event
+	hub := NewHub(nil, func(e Event) error {
+		emitted = append(emitted, e)
+		return nil
+	})
+
+	hub.TaskStarted(TaskState{Key: "refresh", Label: "Refreshing", Total: 3})
+	hub.TaskProgress(TaskState{Key: "refresh", Label: "Refreshing", Done: 1, Total: 3})
+	hub.TaskFinished(TaskState{Key: "refresh", Label: "Refreshing", Done: 3, Total: 3})
+
+	if len(emitted) != 3 {
+		t.Fatalf("emitted = %d events", len(emitted))
+	}
+	wantEIDs := []EventID{EventTaskStarted, EventTaskProgress, EventTaskFinished}
+	for i, e := range emitted {
+		if e.EID != wantEIDs[i] {
+			t.Errorf("event %d eid = %q; want %q", i, e.EID, wantEIDs[i])
+		}
+		if e.Task == nil || e.Task.Key != "refresh" || e.Task.Label != "Refreshing" {
+			t.Errorf("event %d task state = %+v", i, e.Task)
+		}
+		if e.Revision != uint64(i+1) {
+			t.Errorf("event %d revision = %d; want %d", i, e.Revision, i+1)
+		}
+	}
+	if emitted[1].Task.Done != 1 {
+		t.Errorf("progress done = %d; want 1", emitted[1].Task.Done)
+	}
+	if emitted[2].Task.Done != 3 || emitted[2].Task.Err != "" {
+		t.Errorf("finished state = %+v; want done 3 without error", emitted[2].Task)
 	}
 }
 

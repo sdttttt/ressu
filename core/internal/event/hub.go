@@ -116,6 +116,22 @@ func (h *Hub) PostFullText(feedID int64, guid, content string) {
 	}})
 }
 
+// TaskStarted broadcasts that a background task began running.
+func (h *Hub) TaskStarted(state TaskState) {
+	h.Publish(Event{EID: EventTaskStarted, Task: &state})
+}
+
+// TaskProgress broadcasts the progress a running background task reported.
+func (h *Hub) TaskProgress(state TaskState) {
+	h.Publish(Event{EID: EventTaskProgress, Task: &state})
+}
+
+// TaskFinished broadcasts the end of a background task. A non-empty Err
+// marks a failure or a cancellation.
+func (h *Hub) TaskFinished(state TaskState) {
+	h.Publish(Event{EID: EventTaskFinished, Task: &state})
+}
+
 // SelectedPost reports the article a reader surface selected last.
 func (h *Hub) SelectedPost() (appstatus.PostSelection, store.PostSummary) {
 	h.mu.Lock()

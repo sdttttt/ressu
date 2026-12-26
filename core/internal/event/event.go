@@ -38,6 +38,13 @@ const (
 	EventPostUpdated EventID = "post.updated"
 	// EventPostFullText carries an article body extracted on demand.
 	EventPostFullText EventID = "post.fulltext"
+	// EventTaskStarted announces that a background task began running.
+	EventTaskStarted EventID = "task.started"
+	// EventTaskProgress reports the progress of a running background task.
+	EventTaskProgress EventID = "task.progress"
+	// EventTaskFinished announces the end of a background task. A non-empty
+	// Err marks a failure or a cancellation.
+	EventTaskFinished EventID = "task.finished"
 
 	// View events are published by the desktop shell rather than the
 	// service layer. Alternate frontends may ignore them.
@@ -86,6 +93,17 @@ type FullText struct {
 	Content string `json:"content"`
 }
 
+// TaskState is the lifecycle state of one background task. Finished events
+// carry a non-empty Err when the task failed or was cancelled; Done follows
+// the last reported progress, and a successful finish reports Done == Total.
+type TaskState struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Done  int    `json:"done"`
+	Total int    `json:"total"`
+	Err   string `json:"err"`
+}
+
 // Event is the single payload used by every Go-to-frontend broadcast. EID
 // decides which fields consumers read; the other sections are null.
 type Event struct {
@@ -106,6 +124,7 @@ type Event struct {
 	Direction int                `json:"direction"`
 	Post      *store.PostSummary `json:"post"`
 	FullText  *FullText          `json:"fullText"`
+	Task      *TaskState         `json:"task"`
 }
 
 // Validate reports whether the event contains the fields its EID needs.
@@ -155,6 +174,10 @@ func (e Event) Validate() error {
 	case EventPostFullText:
 		if e.FullText == nil || e.FullText.GUID == "" {
 			return fmt.Errorf("event %q is missing extracted content", e.EID)
+		}
+	case EventTaskStarted, EventTaskProgress, EventTaskFinished:
+		if e.Task == nil || e.Task.Key == "" {
+			return fmt.Errorf("event %q is missing task state", e.EID)
 		}
 	default:
 		return fmt.Errorf("unknown event id %q", e.EID)
