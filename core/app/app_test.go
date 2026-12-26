@@ -519,7 +519,7 @@ func TestAddAndSelectFeedMirrorsSelection(t *testing.T) {
 	model := appstatus.New("")
 	hub := appevent.NewHub(model, nil)
 	actions := New(
-		service.NewFeedsWithHub(st, hub),
+		service.NewFeedsWithHub(st, hub, nil),
 		service.NewPosts(st),
 		nil,
 		service.NewSettings(st),
@@ -563,7 +563,7 @@ func TestMoveFeedReordersSubscriptions(t *testing.T) {
 	model := appstatus.New("")
 	hub := appevent.NewHub(model, nil)
 	actions := New(
-		service.NewFeedsWithHub(st, hub),
+		service.NewFeedsWithHub(st, hub, nil),
 		service.NewPosts(st),
 		nil,
 		service.NewSettings(st),

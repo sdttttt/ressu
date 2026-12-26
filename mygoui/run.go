@@ -93,7 +93,14 @@ func Run() {
 	statusModel.SetPostSort(prefs.PostSort)
 	statusModel.SetSidebarTab(prefs.SidebarTab)
 	hub := appcore.NewHub(statusModel, webendpoint.AppEvent.Broadcast)
-	feeds := appcore.NewFeedsWithHub(st, hub)
+	// Refreshes run on the queue: same-key submissions merge while one is
+	// pending or running, and Close on the exit path cancels the batch in
+	// flight. Register the Close before the store's so a finishing task
+	// still sees an open database.
+	queue := appcore.NewQueue(hub)
+	feeds := appcore.NewFeedsWithHub(st, hub, queue)
+	queue.Run()
+	defer queue.Close()
 	hub.FeedsChanged(feeds.List())
 	posts := appcore.NewPostsWithMediaAndHub(st, articleMedia, hub)
 	tags := appcore.NewTagsWithHub(st, hub)

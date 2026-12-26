@@ -634,7 +634,7 @@ func TestMergeAutoTagsPosts(t *testing.T) {
 	}))
 	defer server.Close()
 
-	feeds := NewFeedsWithHub(st, appevent.NewHub(nil, collector.record))
+	feeds := NewFeedsWithHub(st, appevent.NewHub(nil, collector.record), nil)
 	feed, err := feeds.Add(context.Background(), "", server.URL, "", 0)
 	if err != nil {
 		t.Fatal(err)

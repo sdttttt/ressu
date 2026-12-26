@@ -8,6 +8,7 @@ import (
 	"github.com/sdttttt/ressu/core/internal/service"
 	"github.com/sdttttt/ressu/core/internal/status"
 	"github.com/sdttttt/ressu/core/internal/store"
+	"github.com/sdttttt/ressu/core/internal/task"
 )
 
 // The aliases and variables below re-export the internal core packages so
@@ -136,6 +137,7 @@ var (
 	NewFeedsWithHub         = service.NewFeedsWithHub
 	NewPosts                = service.NewPosts
 	NewPostsWithMediaAndHub = service.NewPostsWithMediaAndHub
+	NewQueue                = task.NewQueue
 	NewSettings             = service.NewSettings
 	NewSettingsWithMedia    = service.NewSettingsWithMedia
 	NewStatus               = service.NewStatus

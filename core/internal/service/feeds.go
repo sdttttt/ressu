@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"github.com/sdttttt/ressu/core/internal/rss"
 	appstatus "github.com/sdttttt/ressu/core/internal/status"
 	"github.com/sdttttt/ressu/core/internal/store"
+	"github.com/sdttttt/ressu/core/internal/task"
 )
 
 // maxConcurrent bounds how many feeds are fetched at once.
@@ -27,6 +29,14 @@ const autoRefreshInterval = 5 * time.Minute
 
 // iconTTL bounds how long a resolved feed icon is reused.
 const iconTTL = 7 * 24 * time.Hour
+
+// syncTaskKey is the queue key of a refresh covering more than one feed.
+// Submissions sharing it merge into the running or pending one, so a
+// refresh-all absorbs the stale refreshes that fire while it runs.
+const syncTaskKey = "sync"
+
+// syncTaskLabel names the whole-subscription refresh in the status bar.
+const syncTaskLabel = "刷新订阅源"
 
 // ErrRefreshing reports a refresh that is already running.
 var ErrRefreshing = errors.New("a refresh is already running")
@@ -51,9 +61,8 @@ type FeedPreview struct {
 type Feeds struct {
 	store *store.Store
 	hub   *appevent.Hub
+	queue *task.Queue
 
-	mu           sync.Mutex
-	refreshing   bool
 	iconMu       sync.Mutex
 	iconRequests map[int64]*iconRequest
 }
@@ -67,12 +76,14 @@ type iconRequest struct {
 
 // NewFeeds serves the subscriptions of st.
 func NewFeeds(st *store.Store) *Feeds {
-	return NewFeedsWithHub(st, nil)
+	return NewFeedsWithHub(st, nil, nil)
 }
 
-// NewFeedsWithHub serves subscriptions and publishes changes through hub.
-func NewFeedsWithHub(st *store.Store, hub *appevent.Hub) *Feeds {
-	return &Feeds{store: st, hub: hub, iconRequests: make(map[int64]*iconRequest)}
+// NewFeedsWithHub serves subscriptions, publishes changes through hub, and
+// queues refreshes on queue. A nil queue runs refreshes inline; a nil hub
+// only skips the broadcasts.
+func NewFeedsWithHub(st *store.Store, hub *appevent.Hub, queue *task.Queue) *Feeds {
+	return &Feeds{store: st, hub: hub, queue: queue, iconRequests: make(map[int64]*iconRequest)}
 }
 
 // List returns every subscription, with its unread count.
@@ -405,23 +416,68 @@ func (f *Feeds) Move(id int64, to int) error {
 	return nil
 }
 
-// Refresh fetches one feed and stores the posts it does not have yet.
+// Refresh fetches one feed and stores the posts it does not have yet. On a
+// queued service the refresh runs as its own task, so it queues behind the
+// refresh that is in progress instead of merging into it: the single-feed
+// retry keeps its own key.
 func (f *Feeds) Refresh(ctx context.Context, id int64) (store.Feed, error) {
-	if _, err := f.refreshOne(ctx, id); err != nil {
+	if f.queue == nil {
+		if _, err := f.refreshOne(ctx, id); err != nil {
+			return store.Feed{}, err
+		}
+		return f.store.Feed(id)
+	}
+
+	feed, err := f.store.Feed(id)
+	if err != nil {
+		slog.Warn("feed lookup failed",
+			"operation", "feeds.refresh", "feedId", id, "error", err)
 		return store.Feed{}, err
+	}
+
+	var (
+		runErr error
+		done   = make(chan struct{})
+	)
+	submitted := f.queue.Submit(task.Task{
+		Key:   feedTaskKey(id),
+		Label: "刷新 " + feed.Title,
+		Total: 1,
+		Run: func(taskCtx context.Context, progress func(done int)) error {
+			defer close(done)
+			if _, err := f.refreshOne(taskCtx, id); err != nil {
+				runErr = err
+				return err
+			}
+			progress(1)
+			return nil
+		},
+	})
+	if !submitted {
+		logging.Debug("refresh skipped, the feed already has one queued",
+			"operation", "feeds.refresh", "feedId", id)
+		return store.Feed{}, ErrRefreshing
+	}
+	if err := waitTask(ctx, done); err != nil {
+		return store.Feed{}, err
+	}
+	if runErr != nil {
+		return store.Feed{}, runErr
 	}
 	return f.store.Feed(id)
 }
 
-// RefreshAll fetches every feed, two at a time, and reports each one through
-// sync events.
+// RefreshAll fetches every feed and reports each one through sync events.
+// On a queued service the batch runs as one task whose submissions merge
+// while it is pending or running.
 func (f *Feeds) RefreshAll(ctx context.Context) (SyncSummary, error) {
-	return f.refreshFeeds(ctx, f.store.Feeds())
+	return f.enqueueSync(ctx, syncTaskKey, syncTaskLabel, f.store.Feeds())
 }
 
 // RefreshStale fetches feeds whose last successful fetch is missing or at
 // least five minutes old. Failed attempts are retried by the next automatic
-// refresh. Manual refreshes use RefreshAll or Refresh instead.
+// refresh. Manual refreshes use RefreshAll or Refresh instead. A refresh
+// already in the queue absorbs the batch, so nothing runs twice.
 func (f *Feeds) RefreshStale(ctx context.Context) (SyncSummary, error) {
 	now := time.Now()
 	feeds := f.store.Feeds()
@@ -438,35 +494,84 @@ func (f *Feeds) RefreshStale(ctx context.Context) (SyncSummary, error) {
 		)
 		return SyncSummary{}, nil
 	}
-	return f.refreshFeeds(ctx, due)
+	return f.enqueueSync(ctx, syncTaskKey, syncTaskLabel, due)
 }
 
-// refreshFeeds fetches the given feeds, two at a time, and reports each one
-// through sync events.
-func (f *Feeds) refreshFeeds(ctx context.Context, feeds []store.Feed) (SyncSummary, error) {
-	f.mu.Lock()
-	if f.refreshing {
-		f.mu.Unlock()
-		logging.Debug("refresh skipped, a refresh is already running",
+// enqueueSync submits a whole-batch refresh to the queue and waits for it.
+// A batch without feeds finishes without a task, a queue-less service runs
+// the batch inline, and a submission that merges into a queued or running
+// refresh reports ErrRefreshing. The caller context only bounds the wait:
+// once submitted, the batch runs on the queue's own context.
+func (f *Feeds) enqueueSync(ctx context.Context, key, label string, batch []store.Feed) (SyncSummary, error) {
+	total := len(batch)
+	if total == 0 {
+		f.hub.SyncFinished(SyncState{Total: 0})
+		return SyncSummary{}, nil
+	}
+	if f.queue == nil {
+		return f.runRefreshBatch(ctx, batch, func(int) {}), nil
+	}
+
+	var (
+		summary SyncSummary
+		runErr  error
+		done    = make(chan struct{})
+	)
+	submitted := f.queue.Submit(task.Task{
+		Key:   key,
+		Label: label,
+		Total: total,
+		Run: func(taskCtx context.Context, progress func(done int)) error {
+			defer close(done)
+			summary = f.runRefreshBatch(taskCtx, batch, progress)
+			if err := taskCtx.Err(); err != nil {
+				runErr = err
+				return err
+			}
+			return nil
+		},
+	})
+	if !submitted {
+		logging.Debug("refresh skipped, a refresh is already queued",
 			"operation", "feeds.refreshAll")
 		return SyncSummary{}, ErrRefreshing
 	}
-	f.refreshing = true
-	f.mu.Unlock()
+	if err := waitTask(ctx, done); err != nil {
+		return SyncSummary{}, err
+	}
+	return summary, runErr
+}
+
+// waitTask blocks until done closes or ctx ends. Leaving through the
+// context leaves the queued task running: the queue owns its execution.
+func waitTask(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// feedTaskKey is the queue key of a single-feed refresh. It stays distinct
+// from the whole-batch key so a manual retry never merges into a running
+// refresh-all.
+func feedTaskKey(id int64) string {
+	return fmt.Sprintf("sync:feed:%d", id)
+}
+
+// runRefreshBatch fetches the given feeds, two at a time, and reports each
+// one through sync events and the task progress callback.
+func (f *Feeds) runRefreshBatch(ctx context.Context, feeds []store.Feed, progress func(done int)) SyncSummary {
 	total := len(feeds)
 	slog.Info("refresh batch started",
 		"operation", "feeds.refreshAll",
 		"total", total,
 	)
-	defer func() {
-		f.mu.Lock()
-		f.refreshing = false
-		f.mu.Unlock()
-	}()
 
 	if total == 0 {
 		f.hub.SyncFinished(SyncState{Total: 0})
-		return SyncSummary{}, nil
+		return SyncSummary{}
 	}
 	f.hub.SyncStarted(SyncState{Active: true, Total: total})
 
@@ -499,6 +604,7 @@ func (f *Feeds) refreshFeeds(ctx context.Context, feeds []store.Feed) (SyncSumma
 				summary.New += added
 			}
 			f.hub.SyncProgress(state)
+			progress(done)
 			mu.Unlock()
 		}(feed)
 	}
@@ -511,7 +617,7 @@ func (f *Feeds) refreshFeeds(ctx context.Context, feeds []store.Feed) (SyncSumma
 		"failed", summary.Failed,
 		"new", summary.New,
 	)
-	return summary, nil
+	return summary
 }
 
 // refreshOne fetches a feed and returns how many posts were new. A feed that
