@@ -91,6 +91,11 @@ export interface FeedPreview {
 export interface FeedsSnapshot {
   feeds: Feed[];
   unread: number;
+  /**
+   * TagUnreads carries the unread count of every tag that has one, so
+   * native surfaces can badge tag rows without querying the store.
+   */
+  tagUnreads?: TagUnread[];
 }
 
 /**
@@ -223,6 +228,8 @@ export interface Prefs {
   /** widths of the sidebar and the list, in percent */
   paneSizes: number[];
   sidebarCollapsed: boolean;
+  /** pane the native sidebar shows: feeds or tags */
+  sidebarTab: string;
   /** cut article swaps and native slides short */
   reduceMotion: boolean;
   /** preset keyword or custom CSS font-family; system is the default stack */
@@ -237,9 +244,14 @@ export interface Prefs {
 /** SearchScope values of PostQuery.SearchScope. */
 export type SearchScope = "title" | "fulltext";
 
-/** Selection is the feed selected by the page. Zero selects all feeds. */
+/**
+ * Selection is the view the reader selected: one feed or one tag. The two
+ * are mutually exclusive: a non-zero TagID selects the tag's posts and
+ * FeedID must then be zero, and both being zero selects all posts.
+ */
 export interface Selection {
   feedId: number;
+  tagId: number;
 }
 
 /** SnapshotCaptureRequest describes the part of the page a capture shows. */
@@ -322,6 +334,12 @@ export interface TagRef {
   id: number;
   name: string;
   color: string;
+}
+
+/** TagUnread is the unread count of one tag. */
+export interface TagUnread {
+  tagId: number;
+  unread: number;
 }
 
 /** TagsChanged carries the complete tag registry, in creation order. */

@@ -71,6 +71,7 @@ const defaultPrefs: Prefs = {
   imageCacheLimit: 256,
   paneSizes: [18, 30],
   sidebarCollapsed: false,
+  sidebarTab: "feeds",
   reduceMotion: false,
   uiFontFamily: "system",
   articleFontFamily: "system",
