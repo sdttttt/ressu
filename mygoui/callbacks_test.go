@@ -70,3 +70,43 @@ func TestSidebarCallbacksPersistLayout(t *testing.T) {
 		t.Errorf("pane sizes = %v; want [27 30]", prefs.PaneSizes)
 	}
 }
+
+// TestTagCallbacksAreWired guards the tag actions a struct field left nil
+// would silently drop: the sidebar and the article header disable their tag
+// affordances when a callback is absent instead of reporting the gap.
+func TestTagCallbacksAreWired(t *testing.T) {
+	st, err := app.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := st.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	actions := app.New(nil, nil, nil, app.NewSettings(st), nil, nil, callbackFakeUI{})
+
+	sidebar := SidebarCallbacks(actions)
+	for name, callback := range map[string]any{
+		"SelectTag":   sidebar.SelectTag,
+		"SetTab":      sidebar.SetTab,
+		"OpenAddTag":  sidebar.OpenAddTag,
+		"RemoveTag":   sidebar.RemoveTag,
+		"SetTagColor": sidebar.SetTagColor,
+	} {
+		if callback == nil {
+			t.Errorf("sidebar callback %s was not wired", name)
+		}
+	}
+
+	header := PostHeaderCallbacks(actions)
+	for name, callback := range map[string]any{
+		"AttachTag":  header.AttachTag,
+		"DetachTag":  header.DetachTag,
+		"OpenAddTag": header.OpenAddTag,
+	} {
+		if callback == nil {
+			t.Errorf("post header callback %s was not wired", name)
+		}
+	}
+}

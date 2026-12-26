@@ -35,38 +35,6 @@ const (
 	swatchCoreRadius = swatchCoreSize / 2
 )
 
-// paletteColors maps the tag palette keywords to the swatch colors shown in
-// the window; paletteLabels names them in the interface language.
-var paletteColors = map[string]ui.Color{
-	"red":    ui.Hex("#ef4444"),
-	"orange": ui.Hex("#f97316"),
-	"amber":  ui.Hex("#f59e0b"),
-	"yellow": ui.Hex("#eab308"),
-	"lime":   ui.Hex("#84cc16"),
-	"green":  ui.Hex("#22c55e"),
-	"teal":   ui.Hex("#14b8a6"),
-	"cyan":   ui.Hex("#06b6d4"),
-	"blue":   ui.Hex("#3b82f6"),
-	"indigo": ui.Hex("#6366f1"),
-	"violet": ui.Hex("#8b5cf6"),
-	"pink":   ui.Hex("#ec4899"),
-}
-
-var paletteLabels = map[string]string{
-	"red":    "红",
-	"orange": "橙",
-	"amber":  "琥珀",
-	"yellow": "黄",
-	"lime":   "青柠",
-	"green":  "绿",
-	"teal":   "青绿",
-	"cyan":   "青",
-	"blue":   "蓝",
-	"indigo": "靛",
-	"violet": "紫",
-	"pink":   "粉",
-}
-
 var addTagWindow struct {
 	sync.Mutex
 	window *mygo.Window
@@ -91,6 +59,12 @@ func Open(parent *mygo.Window, callbacks Callbacks) {
 // it only creates the tag.
 func OpenPrefilled(parent *mygo.Window, selection string, postRef app.PostRef, callbacks Callbacks) {
 	open(parent, selection, selection, postRef, true, callbacks)
+}
+
+// OpenAttached opens the blank native tag creation window whose confirmation
+// attaches the new tag to postRef, for the article header's new-tag entry.
+func OpenAttached(parent *mygo.Window, postRef app.PostRef, callbacks Callbacks) {
+	open(parent, "", "", postRef, true, callbacks)
 }
 
 // open opens the single native tag creation window, optionally pre-filled.
@@ -227,11 +201,11 @@ func (s *addTagView) draw(c *ui.Context) {
 func (s *addTagView) drawPalette(c *ui.Context, theme *ui.Theme) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		for _, keyword := range app.TagPalette {
-			color, ok := paletteColors[keyword]
+			color, ok := guitheme.TagSwatch(keyword)
 			if !ok {
 				color = theme.TextMuted
 			}
-			label := paletteLabels[keyword]
+			label := guitheme.TagColorLabels[keyword]
 			if label == "" {
 				label = keyword
 			}

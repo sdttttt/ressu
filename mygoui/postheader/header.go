@@ -2,6 +2,7 @@
 package postheader
 
 import (
+	"strconv"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -31,6 +32,9 @@ type Callbacks struct {
 	ExtractFullText func(feedID int64, guid string) error
 	RequestSnapshot func(parent *mygo.Window)
 	Notify          func(level, message string)
+	AttachTag       func(postRef app.PostRef, tagID int64) error
+	DetachTag       func(postRef app.PostRef, tagID int64) error
+	OpenAddTag      func(parent *mygo.Window, postRef app.PostRef)
 }
 
 // Header renders metadata and actions for the selected article.
@@ -38,9 +42,10 @@ type Header struct {
 	model     *app.Model
 	callbacks Callbacks
 
-	mu         sync.Mutex
-	window     *mygo.Window
-	extracting bool
+	mu          sync.Mutex
+	window      *mygo.Window
+	extracting  bool
+	tagMenuOpen bool
 }
 
 // New creates the native header above the reading pane.
@@ -76,9 +81,10 @@ func (h *Header) View(c *ui.Context) {
 					h.drawMeta(c, theme, snapshot, post)
 				})
 				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(h.scaled(theme, 2)).Children(func() {
-					h.drawActions(c, theme, post)
+					h.drawActions(c, theme, snapshot, post)
 				})
 			})
+			h.drawTagChips(c, theme, post)
 		})
 	})
 	ui.Box(c).FillWidth().Height(1).Background(palette.Border)
@@ -156,7 +162,7 @@ func (h *Header) drawMeta(
 	})
 }
 
-func (h *Header) drawActions(c *ui.Context, theme *ui.Theme, post app.PostSummary) {
+func (h *Header) drawActions(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, post app.PostSummary) {
 	starIcon := appicon.Star
 	starLabel := "加星标"
 	if post.Starred {
@@ -193,6 +199,170 @@ func (h *Header) drawActions(c *ui.Context, theme *ui.Theme, post app.PostSummar
 		h.mu.Unlock()
 		h.callbacks.RequestSnapshot(window)
 	})
+
+	// The tag button opens the popover listing every stored tag; the
+	// callback that toggles the popover state keeps the button's own
+	// pressed affordance, like the sidebar's search button.
+	addTags := h.iconButton(c, theme, appicon.Plus, "添加标签", false, h.callbacks.AttachTag != nil, func() {
+		h.mu.Lock()
+		h.tagMenuOpen = !h.tagMenuOpen
+		h.mu.Unlock()
+	})
+	ui.Popover(c, addTags, &h.tagMenuOpen, func() {
+		h.drawTagPicker(c, theme, snapshot, post)
+	})
+}
+
+// drawTagPicker draws the tag popover: every stored tag, with the tags the
+// article already carries checked and inert, then the entry that opens the
+// tag creation window and attaches the result to the article.
+func (h *Header) drawTagPicker(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, post app.PostSummary) {
+	carried := make(map[int64]bool, len(post.Tags))
+	for _, tag := range post.Tags {
+		carried[tag.ID] = true
+	}
+	postRef := app.PostRef{FeedID: post.FeedID, GUID: post.GUID}
+
+	ui.Column(c).Width(216).Padding(h.scaled(theme, 6)).Gap(h.scaled(theme, 2)).Children(func() {
+		if len(snapshot.Tags) == 0 {
+			ui.Text(c, "还没有标签").
+				FontSize(h.scaled(theme, 12)).
+				Padding(h.scaled(theme, 8), h.scaled(theme, 8), h.scaled(theme, 4), h.scaled(theme, 8)).
+				TextColor(theme.TextMuted)
+		}
+		for _, tag := range snapshot.Tags {
+			attached := carried[tag.ID]
+			row := ui.ButtonBase(c).
+				Key("header-tag-"+strconv.FormatInt(tag.ID, 10)).
+				FillWidth().
+				Height(h.scaled(theme, 28)).
+				Padding(h.scaled(theme, 8), h.scaled(theme, 8)).
+				Radius(h.scaled(theme, 6)).
+				Disabled(attached).
+				Label(tag.Name)
+			row.Children(func() {
+				dot := theme.TextMuted
+				if color, ok := guitheme.TagSwatch(tag.Color); ok {
+					dot = color
+				}
+				ui.Box(c).Shrink(0).Size(h.scaled(theme, 8), h.scaled(theme, 8)).
+					Radius(h.scaled(theme, 4)).Background(dot)
+				ui.Text(c, tag.Name).Grow(1).MinWidth(0).PaddingStart(h.scaled(theme, 8)).
+					FontSize(h.scaled(theme, 12)).SingleLine().Ellipsis("…")
+				if attached {
+					ui.Icon(c, appicon.Check).Shrink(0).Size(h.scaled(theme, 12), h.scaled(theme, 12)).
+						TextColor(theme.AccentText)
+				}
+			})
+			if row.Clicked() {
+				h.mu.Lock()
+				h.tagMenuOpen = false
+				h.mu.Unlock()
+				h.attachTag(postRef, tag.ID)
+			}
+		}
+
+		if len(snapshot.Tags) > 0 {
+			ui.Box(c).FillWidth().Height(1).Margin(h.scaled(theme, 4), 0, 0, 0).Background(theme.Border)
+		}
+		create := ui.ButtonBase(c).
+			FillWidth().
+			Height(h.scaled(theme, 28)).
+			Padding(h.scaled(theme, 8), h.scaled(theme, 8)).
+			Radius(h.scaled(theme, 6)).
+			Label("新建标签…")
+		create.Children(func() {
+			ui.Icon(c, appicon.Plus).Shrink(0).Size(h.scaled(theme, 12), h.scaled(theme, 12)).
+				TextColor(theme.TextMuted)
+			ui.Text(c, "新建标签…").Grow(1).MinWidth(0).PaddingStart(h.scaled(theme, 8)).
+				FontSize(h.scaled(theme, 12)).SingleLine().Ellipsis("…")
+		})
+		if create.Clicked() && h.callbacks.OpenAddTag != nil {
+			h.mu.Lock()
+			window := h.window
+			open := h.callbacks.OpenAddTag
+			h.mu.Unlock()
+			h.mu.Lock()
+			h.tagMenuOpen = false
+			h.mu.Unlock()
+			open(window, postRef)
+		}
+	})
+}
+
+// drawTagChips draws the chips of the tags the article carries, under the
+// meta line. Hovering a chip reveals the cross that detaches it.
+func (h *Header) drawTagChips(c *ui.Context, theme *ui.Theme, post app.PostSummary) {
+	if len(post.Tags) == 0 {
+		return
+	}
+	ui.Row(c).FillWidth().Margin(h.scaled(theme, 8), 0, 0, 0).Wrap().
+		GapX(h.scaled(theme, 4)).GapY(h.scaled(theme, 4)).AlignItems(ui.Center).Children(func() {
+		for _, tag := range post.Tags {
+			h.drawTagChip(c, theme, post, tag)
+		}
+	})
+}
+
+// drawTagChip draws one tag chip with its detach cross. The cross stays
+// laid out but transparent until the chip is hovered, so appearing does not
+// shift the row.
+func (h *Header) drawTagChip(c *ui.Context, theme *ui.Theme, post app.PostSummary, tag app.TagRef) {
+	colors := guitheme.TagChipColors(*theme, tag.Color)
+	postRef := app.PostRef{FeedID: post.FeedID, GUID: post.GUID}
+
+	var cross ui.Element
+	chip := ui.Row(c).AlignItems(ui.Center).Gap(h.scaled(theme, 4)).
+		Padding(h.scaled(theme, 2), h.scaled(theme, 6)).
+		Radius(h.scaled(theme, 7)).
+		Background(colors.Background).Children(func() {
+		ui.Text(c, tag.Name).
+			FontSize(h.scaled(theme, 10)).
+			SingleLine().
+			MaxWidth(h.scaled(theme, 120)).
+			Ellipsis("…").
+			TextColor(colors.Foreground)
+		cross = ui.ButtonBase(c).
+			Size(h.scaled(theme, 14), h.scaled(theme, 14)).
+			Radius(h.scaled(theme, 7)).
+			Cursor(ui.CursorPointer).
+			Label("摘除标签「" + tag.Name + "」").
+			Children(func() {
+				ui.Icon(c, appicon.X).Size(h.scaled(theme, 8), h.scaled(theme, 8)).
+					TextColor(colors.Foreground)
+			})
+	})
+	hovered := chip.Hovered()
+	if hovered {
+		cross.Opacity(1)
+	} else {
+		cross.Opacity(0)
+	}
+	if cross.Clicked() && h.callbacks.DetachTag != nil {
+		h.detachTag(postRef, tag.ID)
+	}
+}
+
+func (h *Header) attachTag(postRef app.PostRef, tagID int64) {
+	if h.callbacks.AttachTag == nil {
+		return
+	}
+	go func() {
+		if err := h.callbacks.AttachTag(postRef, tagID); err != nil {
+			h.notify("挂载标签失败")
+		}
+	}()
+}
+
+func (h *Header) detachTag(postRef app.PostRef, tagID int64) {
+	if h.callbacks.DetachTag == nil {
+		return
+	}
+	go func() {
+		if err := h.callbacks.DetachTag(postRef, tagID); err != nil {
+			h.notify("摘除标签失败")
+		}
+	}()
 }
 
 func (h *Header) iconButton(
@@ -203,11 +373,11 @@ func (h *Header) iconButton(
 	accent bool,
 	enabled bool,
 	action func(),
-) {
+) ui.Element {
 	palette := guitheme.NewPostPalette(*theme)
 	colors := guitheme.PostIconButtonColors(palette)
 	colors.Rest = palette.TextMuted
-	widget.IconButton(c, colors, widget.IconButtonOptions{
+	return widget.IconButton(c, colors, widget.IconButtonOptions{
 		Icon:     icon,
 		Label:    label,
 		Size:     h.scaled(theme, 28),

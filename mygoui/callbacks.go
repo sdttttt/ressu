@@ -87,11 +87,21 @@ func PostListCallbacks(a *app.App) apppostlist.Callbacks {
 
 // PostHeaderCallbacks wires the native article header to application actions.
 func PostHeaderCallbacks(a *app.App) apppostheader.Callbacks {
+	tags := TagCallbacks(a)
 	return apppostheader.Callbacks{
 		ToggleStar: a.TogglePostStar,
 		MarkRead:   a.MarkPostRead,
 		OpenLink:   a.OpenLink,
 		CopyLink:   func(link string) { copyLinkToClipboard(a, link) },
+		AttachTag: func(postRef app.PostRef, tagID int64) error {
+			return a.AttachTag(postRef, tagID)
+		},
+		DetachTag: func(postRef app.PostRef, tagID int64) error {
+			return a.DetachTag(postRef, tagID)
+		},
+		OpenAddTag: func(parent *mygo.Window, postRef app.PostRef) {
+			appaddtag.OpenAttached(parent, postRef, tags)
+		},
 		ExtractFullText: func(feedID int64, guid string) error {
 			return a.ExtractPostFullText(context.Background(), feedID, guid)
 		},

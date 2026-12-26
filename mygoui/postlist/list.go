@@ -79,6 +79,7 @@ type List struct {
 	loading       bool
 	loadedVersion uint64
 	loadedFeed    int64
+	loadedTag     int64
 	loadedQuery   app.PostQuery
 	loadVersion   int
 	forceReload   bool
@@ -108,6 +109,7 @@ func New(model *app.Model, callbacks Callbacks) *List {
 	snapshot := model.Snapshot()
 	query := app.PostQuery{
 		FeedID:     snapshot.CurrentFeedID,
+		TagID:      snapshot.CurrentTagID,
 		UnreadOnly: true,
 		Limit:      pageSize,
 		SortOrder:  app.SortOrderDescending,
@@ -190,10 +192,21 @@ func (l *List) View(c *ui.Context) {
 
 func (l *List) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
 	title := "聚合源"
-	for _, feed := range snapshot.Feeds {
-		if feed.ID == snapshot.CurrentFeedID {
-			title = feed.Title
-			break
+	tagged := snapshot.CurrentTagID != 0
+	if tagged {
+		title = "标签"
+		for _, tag := range snapshot.Tags {
+			if tag.ID == snapshot.CurrentTagID {
+				title = tag.Name
+				break
+			}
+		}
+	} else {
+		for _, feed := range snapshot.Feeds {
+			if feed.ID == snapshot.CurrentFeedID {
+				title = feed.Title
+				break
+			}
 		}
 	}
 	palette := guitheme.NewPostPalette(*theme)
@@ -246,9 +259,14 @@ func (l *List) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot)
 					l.setStarredOnly(!l.query.StarredOnly)
 				})
 			})
-			l.iconButton(c, theme, appicon.CheckAll, "全部标记为已读", false, func() {
-				l.markAllRead(snapshot.CurrentFeedID)
-			})
+			// The mark-all action is scoped to a feed or the aggregate view;
+			// the core has no tag-scoped variant, so the tag view leaves the
+			// button out rather than clearing every feed's unread.
+			if !tagged {
+				l.iconButton(c, theme, appicon.CheckAll, "全部标记为已读", false, func() {
+					l.markAllRead(snapshot.CurrentFeedID)
+				})
+			}
 		})
 
 		if l.searchOpen {
@@ -416,6 +434,9 @@ func (l *List) drawPost(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, p
 						text.Ellipsis("…")
 					}
 				})
+				if len(post.Tags) > 0 {
+					l.drawTagChips(c, theme, post.Tags)
+				}
 			})
 			if showThumb {
 				ui.Image(c, thumb.source).
@@ -466,6 +487,39 @@ func (l *List) metaText(c *ui.Context, theme *ui.Theme, value string) ui.Element
 		SingleLine().
 		TextColor(guitheme.NewPostPalette(*theme).TextMuted).
 		FontFeatures("tnum")
+}
+
+// maxTagChips bounds the chips a list row shows; the rest collapse into a
+// "+N" counter so a heavily tagged article keeps its row height stable.
+const maxTagChips = 3
+
+// drawTagChips draws the row's tag chips as low-saturation capsules under
+// the meta line. A post without tags draws no chips line at all.
+func (l *List) drawTagChips(c *ui.Context, theme *ui.Theme, tags []app.TagRef) {
+	ui.Row(c).Margin(l.scaled(theme, 4), 0, 0, 0).AlignItems(ui.Center).
+		Gap(l.scaled(theme, 4)).Children(func() {
+		for index, tag := range tags {
+			if index >= maxTagChips {
+				ui.Text(c, "+"+strconv.Itoa(len(tags)-maxTagChips)).
+					FontSize(l.scaled(theme, 10)).
+					SingleLine().
+					FontFeatures("tnum").
+					TextColor(guitheme.NewPostPalette(*theme).TextMuted)
+				break
+			}
+			colors := guitheme.TagChipColors(*theme, tag.Color)
+			ui.Row(c).AlignItems(ui.Center).
+				Padding(l.scaled(theme, 2), l.scaled(theme, 6)).
+				Radius(l.scaled(theme, 7)).
+				Background(colors.Background).Children(func() {
+				ui.Text(c, tag.Name).
+					FontSize(l.scaled(theme, 10)).
+					SingleLine().
+					Ellipsis("…").
+					TextColor(colors.Foreground)
+			})
+		}
+	})
 }
 
 // thumbFor returns the decoded thumbnail of post and whether the card draws
@@ -822,9 +876,10 @@ func (l *List) syncState(snapshot app.Snapshot) {
 	}
 
 	changedFeed := snapshot.CurrentFeedID != l.loadedFeed
+	changedTag := snapshot.CurrentTagID != l.loadedTag
 	changedQuery := l.query != l.loadedQuery
 	changedPosts := snapshot.PostsVersion != l.loadedVersion
-	needsLoad := l.forceReload || l.loadVersion == 0 || changedFeed || changedQuery
+	needsLoad := l.forceReload || l.loadVersion == 0 || changedFeed || changedTag || changedQuery
 	if !needsLoad {
 		// A refresh bumps PostsVersion once per completed feed; coalesce
 		// that burst into one debounced reload instead of one per feed.
@@ -838,10 +893,13 @@ func (l *List) syncState(snapshot app.Snapshot) {
 	}
 	l.forceReload = false
 	l.loadedFeed = snapshot.CurrentFeedID
+	l.loadedTag = snapshot.CurrentTagID
 	l.loadedVersion = snapshot.PostsVersion
 	l.query.FeedID = snapshot.CurrentFeedID
+	l.query.TagID = snapshot.CurrentTagID
 	query := l.query
 	query.FeedID = snapshot.CurrentFeedID
+	query.TagID = snapshot.CurrentTagID
 	query.Offset = 0
 	query.Limit = pageSize
 	if l.reloadLimit > pageSize {
@@ -1201,6 +1259,9 @@ func feedTitle(feeds []app.Feed, id int64) string {
 }
 
 func currentUnread(snapshot app.Snapshot) int {
+	if snapshot.CurrentTagID != 0 {
+		return snapshot.TagUnreads[snapshot.CurrentTagID]
+	}
 	if snapshot.CurrentFeedID == app.AggregateFeedID {
 		return snapshot.Unread
 	}
