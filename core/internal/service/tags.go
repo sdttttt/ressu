@@ -56,6 +56,10 @@ func (t *Tags) Tag(id int64) (store.Tag, error) {
 // unique; CreateAndAttach is the only caller that reuses one. An empty color
 // picks a palette color from the name. The keywords are fixed once the tag
 // is stored: entries are trimmed, and blank and repeated entries are dropped.
+// Once stored, the existing posts are matched against the keywords in the
+// background, so the tag covers the whole archive as soon as it exists
+// without holding the create; the startup backfill only covers the tags of
+// earlier runs.
 func (t *Tags) Create(name string, keywords []string, color string) (store.Tag, error) {
 	name = strings.TrimSpace(name)
 	tag, err := t.store.AddTag(store.Tag{
@@ -69,6 +73,12 @@ func (t *Tags) Create(name string, keywords []string, color string) (store.Tag, 
 		return store.Tag{}, err
 	}
 	t.broadcastTags()
+	go func() {
+		if _, err := t.Backfill(); err != nil {
+			slog.Warn("tag backfill on create failed",
+				"operation", "tags.createBackfill", "error", err)
+		}
+	}()
 	return tag, nil
 }
 

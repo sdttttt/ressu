@@ -119,6 +119,33 @@ func mergePost(t *testing.T, st *store.Store, feedID int64, post store.Post) {
 	}
 }
 
+// waitFor polls cond until it holds or the deadline passes. It is for the
+// background work a service starts on its own, where no channel announces
+// completion.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for " + what)
+}
+
+// aggregateBackfills counts the aggregate posts.changed broadcasts, the one
+// kind a backfill issues; the per-feed ones of an attach are not scans.
+func aggregateBackfills(c *eventCollector) int {
+	n := 0
+	for _, e := range c.of(appevent.EventPostsChanged) {
+		if e.Posts.FeedID == AggregateFeedID {
+			n++
+		}
+	}
+	return n
+}
+
 // publishedAt is a stable publication time the list tests can order by.
 func publishedAt(offset time.Duration) time.Time {
 	return time.Date(2024, 10, 1, 12, 0, 0, 0, time.UTC).Add(offset)
@@ -390,14 +417,131 @@ func TestTagsCreateAndAttach(t *testing.T) {
 	}
 }
 
-func TestTagsBackfillIsIdempotent(t *testing.T) {
+func TestTagsCreateBackfillsExistingPosts(t *testing.T) {
 	tags, st, collector := newTagsWithEvents(t)
+
+	feed, err := st.AddFeed(store.Feed{URL: "https://example.com/feed", Title: "源"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergePost(t, st, feed.ID, store.Post{GUID: "a", Title: "rust 发布", PublishedAt: publishedAt(0)})
+
+	// The stored post carries the tag as soon as the create returns: the
+	// background backfill must not wait for the next start.
+	rust, err := tags.Create("Rust", []string{"rust"}, "red")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the created tag to reach the stored posts", func() bool {
+		post, err := st.Post(feed.ID, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Equal(post.TagIDs, []int64{rust.ID})
+	})
+
+	// The change reaches the UI as one aggregate broadcast, next to the one
+	// registry broadcast of the create itself.
+	if changed := collector.lenOf(appevent.EventPostsChanged); changed != 1 ||
+		collector.of(appevent.EventPostsChanged)[0].Posts.FeedID != AggregateFeedID {
+		t.Errorf("posts.changed events = %+v, want one aggregate broadcast", collector.of(appevent.EventPostsChanged))
+	}
+	if collector.lenOf(appevent.EventTagsChanged) != 1 {
+		t.Errorf("tags.changed events = %d, want 1", collector.lenOf(appevent.EventTagsChanged))
+	}
+
+	// The background run already did the work, so a backfill right after
+	// finds nothing new and adds no broadcast.
+	tagged, err := tags.Backfill()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tagged != 0 {
+		t.Errorf("backfill after create tagged = %d, want 0", tagged)
+	}
+	if changed := collector.lenOf(appevent.EventPostsChanged); changed != 1 {
+		t.Errorf("posts.changed events after the second backfill = %d, want 1", changed)
+	}
+}
+
+func TestTagsCreateAndAttachReuseSkipsRescan(t *testing.T) {
+	tags, st, collector := newTagsWithEvents(t)
+
+	feed, err := st.AddFeed(store.Feed{URL: "https://example.com/feed", Title: "源"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergePost(t, st, feed.ID, store.Post{GUID: "a", Title: "rust 发布", PublishedAt: publishedAt(0)})
+	refA := PostRef{FeedID: feed.ID, GUID: "a"}
 
 	rust, err := tags.Create("Rust", []string{"rust"}, "red")
 	if err != nil {
 		t.Fatal(err)
 	}
-	goTag, err := tags.Create("Go", []string{"go"}, "blue")
+	// The wait also proves the background backfill has finished, so every
+	// change below is deterministic.
+	waitFor(t, "the created tag to reach the stored posts", func() bool {
+		post, err := st.Post(feed.ID, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Equal(post.TagIDs, []int64{rust.ID})
+	})
+
+	// A post that arrived after the create: only a rescan would tag it.
+	mergePost(t, st, feed.ID, store.Post{GUID: "b", Title: "rust 与 go", PublishedAt: publishedAt(time.Hour)})
+
+	// A stored name attaches the tag as it is; its keywords were already
+	// applied when it was created, so no second scan may run.
+	reused, err := tags.CreateAndAttach("Rust", []string{"ignored"}, "red", refA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reused.ID != rust.ID {
+		t.Errorf("reused tag id = %d, want %d", reused.ID, rust.ID)
+	}
+	post, err := st.Post(feed.ID, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(post.TagIDs) != 0 {
+		t.Errorf("late post tag ids after reuse = %v, want none", post.TagIDs)
+	}
+	if backfills := aggregateBackfills(collector); backfills != 1 {
+		t.Errorf("aggregate posts.changed events after reuse = %d, want only the create backfill", backfills)
+	}
+
+	// A new name through the same entry point still backfills: the
+	// selection flow carries the same whole-archive promise.
+	goTag, err := tags.CreateAndAttach("Go", []string{"go"}, "blue", refA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the new tag to reach the late posts", func() bool {
+		post, err := st.Post(feed.ID, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(post.TagIDs, goTag.ID)
+	})
+	if backfills := aggregateBackfills(collector); backfills != 2 {
+		t.Errorf("aggregate posts.changed events after the new name = %d, want one per tag", backfills)
+	}
+}
+
+func TestTagsBackfillIsIdempotent(t *testing.T) {
+	st := openStore(t)
+	collector := &eventCollector{}
+	tags := NewTagsWithHub(st, appevent.NewHub(nil, collector.record))
+
+	// The tags are added through the store so the backfill under test is the
+	// only scanner running: a Create would start its own background backfill
+	// and race the one this test drives by hand.
+	rust, err := st.AddTag(store.Tag{Name: "Rust", Color: "red", Keywords: []string{"rust"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	goTag, err := st.AddTag(store.Tag{Name: "Go", Color: "blue", Keywords: []string{"go"}})
 	if err != nil {
 		t.Fatal(err)
 	}
