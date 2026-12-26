@@ -119,12 +119,22 @@ func (q *Queue) Cancel(key string) bool {
 	return false
 }
 
-// Close stops the queue. The consumer finishes the task it is running and
-// then exits, dropping every pending task without events; later submits
-// are refused. Close is idempotent and waits for the consumer to exit.
+// Close stops the queue. It cancels the context of the task that is
+// running so an in-flight task stops early, lets it finish, drops every
+// pending task without events, and refuses later submits. Close is
+// idempotent and waits for the consumer to exit.
 func (q *Queue) Close() {
 	q.closeOnce.Do(func() {
+		q.mu.Lock()
+		if q.runningCancel != nil {
+			q.runningCancel()
+		}
+		// Closing done under the lock keeps the race against a task the
+		// consumer just dequeued deterministic: run either registered the
+		// task first and sees the cancellation, or finds the queue closed
+		// and drops the task instead of starting it.
 		close(q.done)
+		q.mu.Unlock()
 		q.wg.Wait()
 	})
 }
@@ -201,6 +211,15 @@ func (q *Queue) run(t Task) {
 		q.mu.Unlock()
 		cancel()
 		return
+	}
+	select {
+	case <-q.done:
+		// Close landed between the dequeue and this check: drop the task
+		// instead of running it on a context nobody will cancel.
+		q.mu.Unlock()
+		cancel()
+		return
+	default:
 	}
 	q.runningKey = t.Key
 	q.runningCancel = cancel

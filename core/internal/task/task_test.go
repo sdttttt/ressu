@@ -467,6 +467,39 @@ func TestQueueCloseDropsPendingTasks(t *testing.T) {
 	}
 }
 
+func TestQueueCloseCancelsTheRunningTask(t *testing.T) {
+	events := make(chan appevent.Event, 64)
+	hub := appevent.NewHub(nil, func(e appevent.Event) error {
+		events <- e
+		return nil
+	})
+	q := NewQueue(hub)
+	q.Run()
+
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	q.Submit(Task{Key: "long", Label: "long", Total: 4, Run: func(ctx context.Context, progress func(int)) error {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		return ctx.Err()
+	}})
+	<-started
+
+	// Close cancels the running task and waits for it to finish.
+	q.Close()
+
+	select {
+	case <-cancelled:
+	default:
+		t.Fatal("Close did not cancel the running task")
+	}
+	fin := waitFor(t, events, appevent.EventTaskFinished)
+	if fin.Task == nil || fin.Task.Key != "long" || fin.Task.Err != "cancelled" {
+		t.Fatalf("finished = %+v; want a cancelled \"long\"", fin.Task)
+	}
+}
+
 func TestQueueRefusesSubmitsAfterClose(t *testing.T) {
 	q := NewQueue(nil)
 	q.Run()
