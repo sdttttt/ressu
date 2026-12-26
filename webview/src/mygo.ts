@@ -33,6 +33,7 @@ export interface Event {
   sync: SyncState | null;
   feeds: FeedsSnapshot | null;
   posts: PostsChanged | null;
+  tags: TagsChanged | null;
   appearance: Appearance | null;
   prefs: Prefs | null;
   selection: Selection | null;
@@ -48,7 +49,7 @@ export interface Event {
 }
 
 /** EventID identifies how consumers should interpret an Event. */
-export type EventID = "state.snapshot" | "sync.started" | "sync.progress" | "sync.finished" | "feeds.changed" | "posts.changed" | "selection.changed" | "post.selected" | "post.updated" | "post.fulltext" | "appearance.changed" | "prefs.changed";
+export type EventID = "state.snapshot" | "sync.started" | "sync.progress" | "sync.finished" | "feeds.changed" | "posts.changed" | "tags.changed" | "selection.changed" | "post.selected" | "post.updated" | "post.fulltext" | "appearance.changed" | "prefs.changed";
 
 /** Feed is a subscription and the metadata of its channel. */
 export interface Feed {
@@ -139,6 +140,8 @@ export interface Post {
   fetchedAt: string;
   read: boolean;
   starred: boolean;
+  /** tags attached by the user or by keyword rules */
+  tagIds: number[];
   enclosures: Enclosure[];
 }
 
@@ -153,15 +156,18 @@ export interface PostPage {
 }
 
 /**
- * PostQuery selects a page of posts. FeedID zero selects all feeds. Search
- * matches titles only unless SearchScope asks for the full text. An unknown
- * SortOrder selects the default newest-first order, and an unknown SortField
- * selects publication time.
+ * PostQuery selects a page of posts. FeedID zero selects all feeds, and
+ * TagID zero selects posts regardless of their tags. Search matches titles
+ * only unless SearchScope asks for the full text. An unknown SortOrder
+ * selects the default newest-first order, and an unknown SortField selects
+ * publication time.
  */
 export interface PostQuery {
   feedId: number;
   unreadOnly: boolean;
   starredOnly: boolean;
+  /** 0 lists the posts of every tag */
+  tagId: number;
   search: string;
   searchScope: SearchScope;
   offset: number;
@@ -190,6 +196,8 @@ export interface PostSummary {
   fetchedAt: string;
   read: boolean;
   starred: boolean;
+  /** resolved from the tag registry; empty once the tags are gone */
+  tags: TagRef[];
 }
 
 /** PostsChanged says which feed's posts changed, and how many are new. */
@@ -291,6 +299,34 @@ export interface SyncSummary {
   updated: number;
   failed: number;
   new: number;
+}
+
+/**
+ * Tag is a user-defined label that groups posts. The name and the keywords
+ * are fixed when the tag is created; the color is the only editable field.
+ */
+export interface Tag {
+  id: number;
+  name: string;
+  /** palette keyword defined by the interface */
+  color: string;
+  keywords: string[];
+  createdAt: string;
+}
+
+/**
+ * TagRef is a tag as a post summary shows it: the id and the display fields,
+ * without the keywords or the timestamps.
+ */
+export interface TagRef {
+  id: number;
+  name: string;
+  color: string;
+}
+
+/** TagsChanged carries the complete tag registry, in creation order. */
+export interface TagsChanged {
+  tags: Tag[];
 }
 
 // ---- Services ----
