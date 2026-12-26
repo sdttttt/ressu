@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "mygo dev",
     "build": "mygo build",
-    "build:release": "mygo build -o \"$HOME/Library/Caches/ressu/dist\"",
+    "build:release": "sh scripts/build-release.sh",
     "generate": "mygo generate",
     "dev:web": "vite --config webview/vite.config.ts",
     "build:web": "vite build --config webview/vite.config.ts",
