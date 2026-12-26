@@ -102,7 +102,6 @@ func TestTagCallbacksAreWired(t *testing.T) {
 	header := PostHeaderCallbacks(actions)
 	for name, callback := range map[string]any{
 		"AttachTag":  header.AttachTag,
-		"DetachTag":  header.DetachTag,
 		"OpenAddTag": header.OpenAddTag,
 	} {
 		if callback == nil {

@@ -103,6 +103,41 @@ func TestHeaderShowsSelectedArticleAndTogglesStar(t *testing.T) {
 	}
 }
 
+// TestHeaderTagChipsAreDisplayOnly locks the grow-only tag policy into the
+// UI: the chips under the meta line render the carried tags and offer no
+// detach affordance anywhere in the header.
+func TestHeaderTagChipsAreDisplayOnly(t *testing.T) {
+	model := app.NewStatusModel("")
+	model.SetAppearance(app.ThemeSystem, app.FontSizeSmall, "")
+	model.SetCurrentPost(
+		app.PostSelection{FeedID: 1, GUID: "first"},
+		app.PostSummary{
+			FeedID: 1,
+			GUID:   "first",
+			Title:  "First article",
+			Tags: []app.TagRef{
+				{ID: 1, Name: "News", Color: "blue"},
+				{ID: 2, Name: "Rust", Color: "teal"},
+			},
+		},
+	)
+	header := New(model, Callbacks{})
+
+	tester := ui.NewTester(header.View, 680, 160)
+	tester.Frame()
+	for _, text := range []string{"News", "Rust"} {
+		if !tester.HasText(text) {
+			t.Errorf("tag chip is missing %q", text)
+		}
+	}
+	if tester.HasText("摘除") {
+		t.Error("display-only tag chips still offer a detach affordance")
+	}
+	if err := tester.Click("摘除标签「News」"); err == nil {
+		t.Error("clicking a tag chip detached it instead of being display-only")
+	}
+}
+
 func TestHeaderExtractFullText(t *testing.T) {
 	model := app.NewStatusModel("")
 	model.SetAppearance(app.ThemeSystem, app.FontSizeSmall, "")

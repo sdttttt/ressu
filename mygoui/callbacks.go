@@ -96,9 +96,6 @@ func PostHeaderCallbacks(a *app.App) apppostheader.Callbacks {
 		AttachTag: func(postRef app.PostRef, tagID int64) error {
 			return a.AttachTag(postRef, tagID)
 		},
-		DetachTag: func(postRef app.PostRef, tagID int64) error {
-			return a.DetachTag(postRef, tagID)
-		},
 		OpenAddTag: func(parent *mygo.Window, postRef app.PostRef) {
 			appaddtag.OpenAttached(parent, postRef, tags)
 		},

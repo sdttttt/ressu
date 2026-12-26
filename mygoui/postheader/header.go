@@ -35,7 +35,6 @@ type Callbacks struct {
 	RequestSnapshot func(parent *mygo.Window)
 	Notify          func(level, message string)
 	AttachTag       func(postRef app.PostRef, tagID int64) error
-	DetachTag       func(postRef app.PostRef, tagID int64) error
 	OpenAddTag      func(parent *mygo.Window, postRef app.PostRef)
 }
 
@@ -293,7 +292,8 @@ func (h *Header) drawTagPicker(c *ui.Context, theme *ui.Theme, snapshot app.Snap
 }
 
 // drawTagChips draws the chips of the tags the article carries, under the
-// meta line. Hovering a chip reveals the cross that detaches it.
+// meta line. Chips are display-only: post tags grow but never shrink, so
+// there is no detach affordance here.
 func (h *Header) drawTagChips(c *ui.Context, theme *ui.Theme, post app.PostSummary) {
 	if len(post.Tags) == 0 {
 		return
@@ -301,20 +301,15 @@ func (h *Header) drawTagChips(c *ui.Context, theme *ui.Theme, post app.PostSumma
 	ui.Row(c).FillWidth().Margin(h.scaled(theme, 8), 0, 0, 0).Wrap().
 		GapX(h.scaled(theme, 4)).GapY(h.scaled(theme, 4)).AlignItems(ui.Center).Children(func() {
 		for _, tag := range post.Tags {
-			h.drawTagChip(c, theme, post, tag)
+			h.drawTagChip(c, theme, tag)
 		}
 	})
 }
 
-// drawTagChip draws one tag chip with its detach cross. The cross stays
-// laid out but transparent until the chip is hovered, so appearing does not
-// shift the row.
-func (h *Header) drawTagChip(c *ui.Context, theme *ui.Theme, post app.PostSummary, tag app.TagRef) {
+// drawTagChip draws one display-only tag chip.
+func (h *Header) drawTagChip(c *ui.Context, theme *ui.Theme, tag app.TagRef) {
 	colors := guitheme.TagChipColors(*theme, tag.Color)
-	postRef := app.PostRef{FeedID: post.FeedID, GUID: post.GUID}
-
-	var cross ui.Element
-	chip := ui.Row(c).AlignItems(ui.Center).Gap(h.scaled(theme, 4)).
+	ui.Row(c).AlignItems(ui.Center).Gap(h.scaled(theme, 4)).
 		Padding(h.scaled(theme, 2), h.scaled(theme, 6)).
 		Radius(h.scaled(theme, 7)).
 		Background(colors.Background).Children(func() {
@@ -324,25 +319,7 @@ func (h *Header) drawTagChip(c *ui.Context, theme *ui.Theme, post app.PostSummar
 			MaxWidth(h.scaled(theme, 120)).
 			Ellipsis("…").
 			TextColor(colors.Foreground)
-		cross = ui.ButtonBase(c).
-			Size(h.scaled(theme, 14), h.scaled(theme, 14)).
-			Radius(h.scaled(theme, 7)).
-			Cursor(ui.CursorPointer).
-			Label("摘除标签「" + tag.Name + "」").
-			Children(func() {
-				ui.Icon(c, appicon.X).Size(h.scaled(theme, 8), h.scaled(theme, 8)).
-					TextColor(colors.Foreground)
-			})
 	})
-	hovered := chip.Hovered()
-	if hovered {
-		cross.Opacity(1)
-	} else {
-		cross.Opacity(0)
-	}
-	if cross.Clicked() && h.callbacks.DetachTag != nil {
-		h.detachTag(postRef, tag.ID)
-	}
 }
 
 func (h *Header) attachTag(postRef app.PostRef, tagID int64) {
@@ -352,17 +329,6 @@ func (h *Header) attachTag(postRef app.PostRef, tagID int64) {
 	go func() {
 		if err := h.callbacks.AttachTag(postRef, tagID); err != nil {
 			h.notify("挂载标签失败")
-		}
-	}()
-}
-
-func (h *Header) detachTag(postRef app.PostRef, tagID int64) {
-	if h.callbacks.DetachTag == nil {
-		return
-	}
-	go func() {
-		if err := h.callbacks.DetachTag(postRef, tagID); err != nil {
-			h.notify("摘除标签失败")
 		}
 	}()
 }
