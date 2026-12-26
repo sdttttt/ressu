@@ -91,6 +91,7 @@ func Run() {
 	}
 	statusModel.SetListPercent(listPercent)
 	statusModel.SetPostSort(prefs.PostSort)
+	statusModel.SetSidebarTab(prefs.SidebarTab)
 	hub := appcore.NewHub(statusModel, webendpoint.AppEvent.Broadcast)
 	feeds := appcore.NewFeedsWithHub(st, hub)
 	hub.FeedsChanged(feeds.List())

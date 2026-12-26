@@ -17,9 +17,14 @@ import (
 // SidebarCallbacks wires the native subscription sidebar to application
 // actions.
 func SidebarCallbacks(a *app.App) appsidebar.Callbacks {
+	tags := TagCallbacks(a)
 	return appsidebar.Callbacks{
 		Icon:   a.FeedIcon,
 		Select: func(feedID int64) { a.SelectFeed(context.Background(), feedID) },
+		SelectTag: func(tagID int64) {
+			a.SelectTag(tagID)
+		},
+		SetTab: a.SetSidebarTab,
 		Move: func(draggedID int64, to int) {
 			if err := a.MoveFeed(draggedID, to); err != nil {
 				slog.Warn("native feed move failed",
@@ -40,7 +45,24 @@ func SidebarCallbacks(a *app.App) appsidebar.Callbacks {
 		Edit: func(parent *mygo.Window, feedID int64) {
 			a.OpenEditFeed(app.NewWindowHandle(parent), feedID)
 		},
-		OpenAddFeed:    func(parent *mygo.Window) { a.OpenAddFeed(app.NewWindowHandle(parent)) },
+		OpenAddFeed: func(parent *mygo.Window) { a.OpenAddFeed(app.NewWindowHandle(parent)) },
+		OpenAddTag: func(parent *mygo.Window) {
+			appaddtag.Open(parent, tags)
+		},
+		RemoveTag: func(parent *mygo.Window, tagID int64) {
+			if err := a.ConfirmRemoveTag(context.Background(), app.NewWindowHandle(parent), tagID); err != nil {
+				slog.Warn("native tag removal failed",
+					"operation", "mygoui.sidebar.removeTag", "tagID", tagID, "error", err)
+				a.Notify("error", "删除标签失败")
+			}
+		},
+		SetTagColor: func(tagID int64, color string) {
+			if err := a.UpdateTagColor(tagID, color); err != nil {
+				slog.Warn("native tag color update failed",
+					"operation", "mygoui.sidebar.setTagColor", "tagID", tagID, "error", err)
+				a.Notify("error", "修改标签颜色失败")
+			}
+		},
 		OpenSettings:   func(parent *mygo.Window) { a.OpenSettings(app.NewWindowHandle(parent)) },
 		SetCollapsed:   a.SetSidebarCollapsed,
 		SetPanePercent: a.SetSidebarPercent,

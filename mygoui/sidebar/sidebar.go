@@ -36,6 +36,14 @@ const (
 	feedRowHeight = 34
 	feedRowGap    = 2
 
+	// tabSegWidth is the fixed width of one tab segment, and tabBarInset the
+	// padding between the sliding thumb and its track.
+	tabSegWidth = float32(72)
+	tabBarInset = float32(3)
+
+	// tagDotSize is the side of a tag row's color dot.
+	tagDotSize = float32(10)
+
 	// Icons are revalidated weekly, matching the webview cache.
 	iconTTL = 7 * 24 * time.Hour
 )
@@ -57,6 +65,8 @@ var poseSnap = ui.Animation{Duration: time.Millisecond}
 type Callbacks struct {
 	Icon           func(context.Context, int64) (app.Icon, error)
 	Select         func(int64)
+	SelectTag      func(tagID int64)
+	SetTab         func(tab string)
 	Move           func(draggedID int64, to int)
 	RefreshAll     func()
 	RefreshFeed    func(int64)
@@ -64,9 +74,39 @@ type Callbacks struct {
 	Remove         func(parent *mygo.Window, feedID int64)
 	Edit           func(parent *mygo.Window, feedID int64)
 	OpenAddFeed    func(parent *mygo.Window)
+	OpenAddTag     func(parent *mygo.Window)
+	RemoveTag      func(parent *mygo.Window, tagID int64)
+	SetTagColor    func(tagID int64, color string)
 	OpenSettings   func(parent *mygo.Window)
 	SetCollapsed   func(collapsed bool)
 	SetPanePercent func(percent float32)
+}
+
+// sidebarTab is the pane the sidebar's content area shows.
+type sidebarTab int
+
+const (
+	// tabFeeds shows the subscription list.
+	tabFeeds sidebarTab = iota
+	// tabTags shows the tag list.
+	tabTags
+)
+
+// paneOf maps the preference keyword to the sidebar pane it shows. Anything
+// unknown means the subscription list, matching the preference's Normalize.
+func paneOf(tab string) sidebarTab {
+	if tab == app.SidebarTabTags {
+		return tabTags
+	}
+	return tabFeeds
+}
+
+// keywordOf maps a sidebar pane back to its preference keyword.
+func keywordOf(tab sidebarTab) string {
+	if tab == tabTags {
+		return app.SidebarTabTags
+	}
+	return app.SidebarTabFeeds
 }
 
 // sidebarIcon is one decoded feed icon.
@@ -198,8 +238,13 @@ func (s *Sidebar) SavePanePercent() {
 }
 
 // SelectNeighbour selects the next or previous subscription without wrapping.
+// In the tags pane it moves across the tag rows instead.
 func (s *Sidebar) SelectNeighbour(delta int) {
 	snapshot := s.model.Snapshot()
+	if paneOf(snapshot.SidebarTab) == tabTags {
+		s.selectNeighbourTag(delta, snapshot)
+		return
+	}
 	if len(snapshot.Feeds) == 0 {
 		return
 	}
@@ -221,6 +266,35 @@ func (s *Sidebar) SelectNeighbour(delta int) {
 	s.runAsync(func() { s.callbacks.Select(feedID) })
 }
 
+// selectNeighbourTag moves the tag selection within the filtered tag rows.
+// The all-posts row is reached only by clicking it, mirroring how the feeds
+// pane reaches its aggregate view.
+func (s *Sidebar) selectNeighbourTag(delta int, snapshot app.Snapshot) {
+	tags := visibleSidebarTags(snapshot.Tags, s.search)
+	if len(tags) == 0 {
+		return
+	}
+
+	index := slices.IndexFunc(tags, func(tag app.Tag) bool {
+		return tag.ID == snapshot.CurrentTagID
+	})
+	if index == -1 {
+		if delta < 0 {
+			index = len(tags) - 1
+		} else {
+			index = 0
+		}
+	} else {
+		index = min(max(index+delta, 0), len(tags)-1)
+	}
+
+	tagID := tags[index].ID
+	if tagID == snapshot.CurrentTagID {
+		return
+	}
+	s.runAsync(func() { s.callbacks.SelectTag(tagID) })
+}
+
 // View builds the docked sidebar content.
 func (s *Sidebar) View(c *ui.Context) {
 	snapshot := s.model.Snapshot()
@@ -228,7 +302,11 @@ func (s *Sidebar) View(c *ui.Context) {
 	ui.Themed(c, theme).Fill().Children(func() {
 		ui.Column(c).Fill().Background(theme.Background).Gap(8).Padding(10, 10).Children(func() {
 			s.drawHeader(c, theme, snapshot)
-			s.drawFeeds(c, theme, snapshot)
+			if paneOf(snapshot.SidebarTab) == tabTags {
+				s.drawTags(c, theme, snapshot)
+			} else {
+				s.drawFeeds(c, theme, snapshot)
+			}
 		})
 	})
 }
@@ -302,39 +380,108 @@ func (s *Sidebar) DrawOverlay(c *ui.Context) {
 }
 
 func (s *Sidebar) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
+	tab := paneOf(snapshot.SidebarTab)
+
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, "订阅源").FontWeight(600).Shrink(1).Ellipsis("…")
-			ui.Badge(c, formatInt(snapshot.FeedCount)).Shrink(0)
-		})
+			var collapseIcon *ui.SVG
+			collapseLabel := "恢复三栏布局"
+			collapseAction := func() { s.runAsync(func() { s.callbacks.SetCollapsed(false) }) }
+			if snapshot.SidebarCollapsed {
+				collapseIcon = appicon.ChevronRight
+			} else {
+				collapseIcon = appicon.ChevronLeft
+				collapseLabel = "浮动显示订阅源"
+				collapseAction = func() { s.runAsync(func() { s.callbacks.SetCollapsed(true) }) }
+			}
+			s.iconButton(c, theme, collapseIcon, collapseLabel, true, collapseAction)
 
-		var collapseIcon *ui.SVG
-		collapseLabel := "恢复三栏布局"
-		collapseAction := func() { s.runAsync(func() { s.callbacks.SetCollapsed(false) }) }
-		if snapshot.SidebarCollapsed {
-			collapseIcon = appicon.ChevronRight
+			searchLabel := "搜索订阅源"
+			if tab == tabTags {
+				searchLabel = "搜索标签"
+			}
+			search := s.iconButton(c, theme, appicon.Search, searchLabel, true, func() {
+				s.searchOpen = !s.searchOpen
+			})
+			ui.Popover(c, search, &s.searchOpen, func() {
+				ui.TextInput(c, &s.search).Placeholder("按名称或地址过滤").Height(32).Width(256)
+			})
+
+			addLabel := "添加订阅源"
+			addAction := func() { s.runAsync(func() { s.callbacks.OpenAddFeed(s.window) }) }
+			if tab == tabTags {
+				addLabel = "创建标签"
+				addAction = func() { s.runAsync(func() { s.callbacks.OpenAddTag(s.window) }) }
+			}
+			s.iconButton(c, theme, appicon.Plus, addLabel, true, addAction)
+			s.iconButton(c, theme, appicon.Refresh, "刷新全部", !snapshot.Sync.Active, func() {
+				s.runAsync(s.callbacks.RefreshAll)
+			})
+			s.iconButton(c, theme, appicon.Settings, "设置", true, func() {
+				s.runAsync(func() { s.callbacks.OpenSettings(s.window) })
+			})
+		})
+	})
+	s.drawTabSwitcher(c, theme, tab, snapshot.ReduceMotion)
+}
+
+// drawTabSwitcher draws the two-segment pill that switches the sidebar
+// between the subscription list and the tag list. The thumb slides between
+// the segments on the same spring as the feed selection pill.
+func (s *Sidebar) drawTabSwitcher(c *ui.Context, theme *ui.Theme, tab sidebarTab, reduceMotion bool) {
+	bar := ui.Box(c).FillWidth().Height(feedRowHeight).Radius(8).Background(theme.Surface)
+	bar.Children(func() {
+		thumb := ui.Box(c).
+			Key("tab-thumb").
+			Absolute().
+			Top(tabBarInset).
+			Bottom(tabBarInset).
+			Width(tabSegWidth).
+			Radius(6).
+			Background(theme.Background).
+			Border(1, theme.Border).
+			ZIndex(-1).
+			IgnoreInput(true).
+			Label("侧栏视图")
+		target := tabBarInset + float32(tab)*tabSegWidth
+		if reduceMotion {
+			thumb.Left(thumb.Jump("x", target))
 		} else {
-			collapseIcon = appicon.ChevronLeft
-			collapseLabel = "浮动显示订阅源"
-			collapseAction = func() { s.runAsync(func() { s.callbacks.SetCollapsed(true) }) }
+			thumb.Left(thumb.AnimateTo("x", target, selectionSlide))
 		}
-		s.iconButton(c, theme, collapseIcon, collapseLabel, true, collapseAction)
-
-		search := s.iconButton(c, theme, appicon.Search, "搜索订阅源", true, func() {
-			s.searchOpen = !s.searchOpen
-		})
-		ui.Popover(c, search, &s.searchOpen, func() {
-			ui.TextInput(c, &s.search).Placeholder("按名称或地址过滤").Height(32).Width(256)
-		})
-
-		s.iconButton(c, theme, appicon.Plus, "添加订阅源", true, func() {
-			s.runAsync(func() { s.callbacks.OpenAddFeed(s.window) })
-		})
-		s.iconButton(c, theme, appicon.Refresh, "刷新全部", !snapshot.Sync.Active, func() {
-			s.runAsync(s.callbacks.RefreshAll)
-		})
-		s.iconButton(c, theme, appicon.Settings, "设置", true, func() {
-			s.runAsync(func() { s.callbacks.OpenSettings(s.window) })
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			for _, pane := range []sidebarTab{tabFeeds, tabTags} {
+				label := "订阅源"
+				if pane == tabTags {
+					label = "标签"
+				}
+				segment := ui.ButtonBase(c).
+					Key("sidebar-tab-" + keywordOf(pane)).
+					Width(tabSegWidth).
+					Height(feedRowHeight).
+					Label(label)
+				if pane == tab {
+					segment.Children(func() {
+						ui.Text(c, label).FontWeight(600).SingleLine().Ellipsis("…")
+					})
+				} else {
+					segment.Children(func() {
+						ui.Text(c, label).TextColor(theme.TextMuted).SingleLine().Ellipsis("…")
+					})
+					if segment.Hovered() {
+						segment.Background(theme.SurfaceHover)
+					}
+				}
+				if segment.Clicked() && pane != tab {
+					desired := pane
+					// The mirror updates at once so the pane follows the
+					// click; the preference save catches up through the
+					// prefs.changed broadcast.
+					s.model.SetSidebarTab(keywordOf(desired))
+					s.setSearch("")
+					s.runAsync(func() { s.callbacks.SetTab(keywordOf(desired)) })
+				}
+			}
 		})
 	})
 }
@@ -382,6 +529,129 @@ func (s *Sidebar) drawFeeds(c *ui.Context, theme *ui.Theme, snapshot app.Snapsho
 	})
 }
 
+// drawTags draws the tag pane: the all-posts row, then every tag in creation
+// order, each with its color dot, name and unread badge. Clicking a row
+// switches the reader to that tag's view; the selected row keeps its view
+// when clicked again, since unselecting a tag happens through its deletion
+// or the all-posts row.
+func (s *Sidebar) drawTags(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
+	tags := visibleSidebarTags(snapshot.Tags, s.search)
+
+	ui.Scroll(c).Grow(1).Children(func() {
+		ui.Column(c).Fill().Gap(feedRowGap).Children(func() {
+			s.drawTagSelectionPill(c, theme, snapshot, tags)
+			allSelected := snapshot.CurrentTagID == 0 && snapshot.CurrentFeedID == 0
+			s.drawAllPostsRow(c, theme, snapshot, allSelected)
+			switch {
+			case len(snapshot.Tags) == 0:
+				ui.Column(c).Grow(1).Center().Gap(4).Children(func() {
+					ui.Text(c, "还没有标签").TextColor(theme.TextMuted)
+					ui.Text(c, "选中文章文字或点击上方的 + 创建一个标签。").TextColor(theme.TextMuted)
+				})
+			case len(tags) == 0:
+				ui.Column(c).Grow(1).Center().Children(func() {
+					ui.Text(c, "没有匹配的标签").TextColor(theme.TextMuted)
+				})
+			default:
+				for _, tag := range tags {
+					s.drawTag(c, theme, snapshot, tag)
+				}
+			}
+		})
+	})
+}
+
+// drawAllPostsRow draws the row that switches back to the aggregate view.
+func (s *Sidebar) drawAllPostsRow(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, selected bool) {
+	row := ui.ButtonBase(c).
+		Key("tag-all-posts").
+		Grow(1).
+		Height(feedRowHeight).
+		Padding(10, 8).
+		Radius(6)
+	row.Children(func() {
+		ui.Icon(c, appicon.File).Size(16, 16).TextColor(theme.TextMuted)
+		title := ui.Text(c, "全部文章").Grow(1).PaddingStart(10)
+		if selected {
+			title = title.Bold()
+		}
+		title.Ellipsis("…")
+		if snapshot.Unread > 0 {
+			ui.Box(c).PaddingStart(8).Children(func() {
+				ui.Badge(c, unreadText(snapshot.Unread))
+			})
+		}
+	})
+	if row.Clicked() && !selected {
+		s.runAsync(func() { s.callbacks.SelectTag(aggregateFeedID) })
+	}
+}
+
+// drawTag draws one tag row with its color dot, name and unread badge.
+func (s *Sidebar) drawTag(
+	c *ui.Context,
+	theme *ui.Theme,
+	snapshot app.Snapshot,
+	tag app.Tag,
+) {
+	selected := snapshot.CurrentTagID == tag.ID
+	row := ui.ButtonBase(c).
+		Key("tag-"+formatFeedID(tag.ID)).
+		Grow(1).
+		Height(feedRowHeight).
+		Padding(10, 8).
+		Radius(6)
+	row.Children(func() {
+		dot := theme.TextMuted
+		if color, ok := guitheme.TagSwatch(tag.Color); ok {
+			dot = color
+		}
+		ui.Box(c).Size(tagDotSize, tagDotSize).Radius(tagDotSize / 2).Background(dot)
+		title := ui.Text(c, tag.Name).Grow(1).PaddingStart(10)
+		if selected {
+			title = title.Bold()
+		}
+		title.Ellipsis("…")
+		if unread, ok := snapshot.TagUnreads[tag.ID]; ok && unread > 0 {
+			ui.Box(c).PaddingStart(8).Children(func() {
+				ui.Badge(c, unreadText(unread))
+			})
+		}
+	})
+	if row.Clicked() && !selected {
+		s.runAsync(func() { s.callbacks.SelectTag(tag.ID) })
+	}
+	row.ContextMenu(func(menu *ui.Menu) {
+		menu.Submenu("颜色", func(m *ui.Menu) {
+			for _, keyword := range app.TagPalette {
+				label := guitheme.TagColorLabels[keyword]
+				if label == "" {
+					label = keyword
+				}
+				if keyword == tag.Color {
+					label = "● " + label
+				}
+				if m.Item(label).Chosen() {
+					color := keyword
+					s.runAsync(func() { s.callbacks.SetTagColor(tag.ID, color) })
+				}
+			}
+		})
+		if menu.Item("删除标签").Chosen() {
+			s.removeTag(tag.ID)
+		}
+	})
+}
+
+// removeTag asks the application to confirm deleting the tag.
+func (s *Sidebar) removeTag(tagID int64) {
+	s.mu.Lock()
+	window := s.window
+	callbacks := s.callbacks
+	s.mu.Unlock()
+	s.runAsync(func() { callbacks.RemoveTag(window, tagID) })
+}
+
 // drawSelectionPill draws the rounded highlight behind the selected feed.
 // It slides from the previously selected row on a spring, so quick h/l runs
 // keep moving instead of jumping.
@@ -394,11 +664,46 @@ func (s *Sidebar) drawSelectionPill(
 	index := slices.IndexFunc(feeds, func(feed app.Feed) bool {
 		return feed.ID == snapshot.CurrentFeedID
 	})
-	if index == -1 {
+	s.slidePill(c, theme, snapshot, index, "selection-pill", "选中订阅源")
+}
+
+// drawTagSelectionPill draws the highlight behind the selected tag row. The
+// all-posts row sits above the tags, so the pill slides across it the same
+// way it slides between tags.
+func (s *Sidebar) drawTagSelectionPill(
+	c *ui.Context,
+	theme *ui.Theme,
+	snapshot app.Snapshot,
+	tags []app.Tag,
+) {
+	if snapshot.CurrentTagID == 0 && snapshot.CurrentFeedID == 0 {
+		s.slidePill(c, theme, snapshot, 0, "tag-selection-pill", "选中标签")
+		return
+	}
+	index := slices.IndexFunc(tags, func(tag app.Tag) bool {
+		return tag.ID == snapshot.CurrentTagID
+	})
+	if index >= 0 {
+		index++ // the all-posts row precedes the tags
+	}
+	s.slidePill(c, theme, snapshot, index, "tag-selection-pill", "选中标签")
+}
+
+// slidePill draws the sliding highlight of one row, at the zero-based
+// position index in its column. An index below zero means nothing is
+// selected, and the pill is left out.
+func (s *Sidebar) slidePill(
+	c *ui.Context,
+	theme *ui.Theme,
+	snapshot app.Snapshot,
+	index int,
+	key, label string,
+) {
+	if index < 0 {
 		return
 	}
 	pill := ui.Box(c).
-		Key("selection-pill").
+		Key(key).
 		Absolute().
 		Left(0).
 		Right(0).
@@ -407,7 +712,7 @@ func (s *Sidebar) drawSelectionPill(
 		Background(theme.Accent.Alpha(0.22)).
 		ZIndex(-1).
 		IgnoreInput(true).
-		Label("选中订阅源")
+		Label(label)
 	target := float32(index) * (feedRowHeight + feedRowGap)
 	if snapshot.ReduceMotion {
 		pill.Top(pill.Jump("y", target))
@@ -647,6 +952,12 @@ func (s *Sidebar) editFeed(feedID int64) {
 	s.runAsync(func() { callbacks.Edit(window, feedID) })
 }
 
+// setSearch resets the shared filter when the pane changes, so a feeds
+// filter never silently narrows the tag list or the other way around.
+func (s *Sidebar) setSearch(value string) {
+	s.search = value
+}
+
 func (s *Sidebar) runAsync(operation func()) {
 	if operation == nil {
 		return
@@ -716,6 +1027,17 @@ func visibleSidebarFeeds(feeds []app.Feed, filter string) []app.Feed {
 	return slices.Clone(slices.DeleteFunc(feeds, func(feed app.Feed) bool {
 		return !strings.Contains(strings.ToLower(feed.Title), needle) &&
 			!strings.Contains(strings.ToLower(feed.URL), needle)
+	}))
+}
+
+// visibleSidebarTags filters the tag rows by name, in creation order.
+func visibleSidebarTags(tags []app.Tag, filter string) []app.Tag {
+	needle := strings.ToLower(strings.TrimSpace(filter))
+	if needle == "" {
+		return tags
+	}
+	return slices.Clone(slices.DeleteFunc(tags, func(tag app.Tag) bool {
+		return !strings.Contains(strings.ToLower(tag.Name), needle)
 	}))
 }
 
