@@ -55,6 +55,18 @@ func (b *StatusBar) View(c *ui.Context) {
 						Background(theme.Surface).TextColor(theme.Text)
 				}
 
+				if snapshot.Task != nil {
+					divider(c, theme, fontScale)
+					ui.Spinner(c).Size(indicator, indicator).Label(snapshot.Task.Label)
+					ui.Textf(c, "%s", snapshot.Task.Label).
+						TextColor(theme.TextMuted).MinWidth(0).SingleLine()
+					if snapshot.Task.Total > 0 {
+						ui.Textf(c, "%d/%d", snapshot.Task.Done, snapshot.Task.Total).
+							TextColor(theme.TextMuted).FontFeatures("tnum").
+							MinWidth(0).SingleLine()
+					}
+				}
+
 				ui.Row(c).Grow(1)
 
 				if snapshot.Sync.Active && snapshot.Sync.Error != "" {

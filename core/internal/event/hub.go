@@ -227,6 +227,17 @@ func (h *Hub) applyLocked(e Event) {
 		h.model.SetCurrentPost(*e.PostSelection, *e.Post)
 	case EventPostUpdated:
 		h.model.SetPostUpdated(*e.Post)
+	case EventTaskStarted, EventTaskProgress:
+		h.model.SetTask(appstatus.Task{
+			Key:   e.Task.Key,
+			Label: e.Task.Label,
+			Done:  e.Task.Done,
+			Total: e.Task.Total,
+		})
+	case EventTaskFinished:
+		// The bar is a transient indicator, not a log: a finished task
+		// leaves it, successful or not.
+		h.model.ClearTask()
 	}
 }
 

@@ -117,6 +117,65 @@ func TestModelMirrorsStatusState(t *testing.T) {
 	}
 }
 
+func TestModelMirrorsBackgroundTask(t *testing.T) {
+	model := New("")
+	if task := model.Snapshot().Task; task != nil {
+		t.Fatalf("a fresh model showed a task: %+v", task)
+	}
+
+	changed := make(chan struct{}, 4)
+	model.SetChanged(func() { changed <- struct{}{} })
+
+	model.ClearTask()
+	select {
+	case <-changed:
+		t.Fatal("clearing without a task notified")
+	default:
+	}
+	if task := model.Snapshot().Task; task != nil {
+		t.Fatalf("clearing without a task created one: %+v", task)
+	}
+
+	model.SetTask(Task{Key: "import", Label: "导入订阅源", Total: 4})
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("SetTask did not notify")
+	}
+	task := model.Snapshot().Task
+	if task == nil || task.Key != "import" || task.Label != "导入订阅源" ||
+		task.Done != 0 || task.Total != 4 {
+		t.Fatalf("started task = %+v; want import 导入订阅源 0/4", task)
+	}
+
+	model.SetTask(Task{Key: "import", Label: "导入订阅源", Total: 4})
+	select {
+	case <-changed:
+		t.Fatal("an unchanged task notified")
+	default:
+	}
+
+	model.SetTask(Task{Key: "import", Label: "导入订阅源", Done: 1, Total: 4})
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("task progress did not notify")
+	}
+	if task := model.Snapshot().Task; task == nil || task.Done != 1 || task.Total != 4 {
+		t.Fatalf("progress task = %+v; want done 1 of 4", task)
+	}
+
+	model.ClearTask()
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("ClearTask did not notify")
+	}
+	if task := model.Snapshot().Task; task != nil {
+		t.Fatalf("finished kept a task: %+v", task)
+	}
+}
+
 func TestModelMirrorsReduceMotion(t *testing.T) {
 	model := New("")
 	if model.Snapshot().ReduceMotion {

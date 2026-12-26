@@ -46,10 +46,11 @@ export interface Event {
   direction: number;
   post: PostSummary | null;
   fullText: FullText | null;
+  task: TaskState | null;
 }
 
 /** EventID identifies how consumers should interpret an Event. */
-export type EventID = "state.snapshot" | "sync.started" | "sync.progress" | "sync.finished" | "feeds.changed" | "posts.changed" | "tags.changed" | "selection.changed" | "post.selected" | "post.updated" | "post.fulltext" | "appearance.changed" | "prefs.changed";
+export type EventID = "state.snapshot" | "sync.started" | "sync.progress" | "sync.finished" | "feeds.changed" | "posts.changed" | "tags.changed" | "selection.changed" | "post.selected" | "post.updated" | "post.fulltext" | "task.started" | "task.progress" | "task.finished" | "appearance.changed" | "prefs.changed";
 
 /** Feed is a subscription and the metadata of its channel. */
 export interface Feed {
@@ -345,6 +346,19 @@ export interface TagUnread {
 /** TagsChanged carries the complete tag registry, in creation order. */
 export interface TagsChanged {
   tags: Tag[];
+}
+
+/**
+ * TaskState is the lifecycle state of one background task. Finished events
+ * carry a non-empty Err when the task failed or was cancelled; Done follows
+ * the last reported progress, and a successful finish reports Done == Total.
+ */
+export interface TaskState {
+  key: string;
+  label: string;
+  done: number;
+  total: number;
+  err: string;
 }
 
 // ---- Services ----

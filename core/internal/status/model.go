@@ -19,6 +19,16 @@ type SyncState struct {
 	Error  string `json:"error,omitempty"`
 }
 
+// Task is the background task the status bar shows while it runs. Done
+// follows the last reported progress and Total is the progress ceiling,
+// zero meaning indeterminate.
+type Task struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Done  int    `json:"done"`
+	Total int    `json:"total"`
+}
+
 // FeedsSnapshot is the subscription list with the total unread count.
 type FeedsSnapshot struct {
 	Feeds  []store.Feed `json:"feeds"`
@@ -68,6 +78,9 @@ type Snapshot struct {
 	Post             store.PostSummary
 	CurrentPost      PostSelection
 	SelectedPost     store.PostSummary
+	// Task is the background task currently running; nil means no task is
+	// active and the bar keeps its steady layout.
+	Task *Task
 }
 
 // Model stores the service state mirrored by the native status bar.
@@ -89,6 +102,7 @@ type Model struct {
 	postVersion      uint64
 	post             store.PostSummary
 	selectedPost     store.PostSummary
+	task             *Task
 	theme            string
 	font             string
 	uiFontFamily     string
@@ -140,6 +154,45 @@ func (m *Model) SetFeeds(snapshot FeedsSnapshot) {
 	if changed != nil {
 		changed()
 	}
+}
+
+// SetTask mirrors the background task the status bar shows while it runs.
+func (m *Model) SetTask(task Task) {
+	m.mu.Lock()
+	changed := !sameTask(m.task, &task)
+	if changed {
+		copied := task
+		m.task = &copied
+	}
+	callback := m.changed
+	m.mu.Unlock()
+	if changed && callback != nil {
+		callback()
+	}
+}
+
+// ClearTask removes the mirrored background task. The status bar is a
+// transient indicator rather than a log, so both successful and failed
+// finishes return the bar to its steady state; clearing without a task
+// notifies nobody.
+func (m *Model) ClearTask() {
+	m.mu.Lock()
+	changed := m.task != nil
+	m.task = nil
+	callback := m.changed
+	m.mu.Unlock()
+	if changed && callback != nil {
+		callback()
+	}
+}
+
+// sameTask reports whether two task states carry the same display fields.
+// It stands in for the == that *Task lost to its nil meaning no task.
+func sameTask(a, b *Task) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // SetSidebarTab mirrors the pane the native sidebar shows. Values other than
@@ -362,6 +415,11 @@ func (m *Model) Snapshot() Snapshot {
 	tags := slices.Clone(m.tags)
 	currentFeed := m.currentFeed
 	currentTag := m.currentTag
+	var task *Task
+	if m.task != nil {
+		copied := *m.task
+		task = &copied
+	}
 	snapshot := Snapshot{
 		Sync:             m.sync,
 		Feeds:            feeds,
@@ -387,6 +445,7 @@ func (m *Model) Snapshot() Snapshot {
 		Post:             m.post,
 		CurrentPost:      m.currentPost,
 		SelectedPost:     m.selectedPost,
+		Task:             task,
 	}
 	m.mu.RUnlock()
 

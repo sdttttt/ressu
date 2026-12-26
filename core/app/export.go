@@ -162,6 +162,8 @@ type (
 	Model = status.Model
 	// PostSelection identifies the selected post.
 	PostSelection = status.PostSelection
+	// Task is the background task the status mirror shows.
+	Task = status.Task
 	// StatusFeedsSnapshot is the subscription list kept by the status mirror.
 	StatusFeedsSnapshot = status.FeedsSnapshot
 	// Snapshot is a consistent read of the status mirror.

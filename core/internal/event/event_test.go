@@ -286,6 +286,28 @@ func TestHubPublishesTaskEvents(t *testing.T) {
 	}
 }
 
+func TestHubMirrorsTaskIntoModel(t *testing.T) {
+	model := appstatus.New("1.2.3")
+	hub := NewHub(model, nil)
+
+	hub.TaskStarted(TaskState{Key: "import", Label: "Importing", Total: 5})
+	snapshot := model.Snapshot()
+	if snapshot.Task == nil || snapshot.Task.Key != "import" ||
+		snapshot.Task.Label != "Importing" || snapshot.Task.Done != 0 || snapshot.Task.Total != 5 {
+		t.Fatalf("started task = %+v; want import Importing 0/5", snapshot.Task)
+	}
+
+	hub.TaskProgress(TaskState{Key: "import", Label: "Importing", Done: 2, Total: 7})
+	if snapshot = model.Snapshot(); snapshot.Task == nil || snapshot.Task.Done != 2 || snapshot.Task.Total != 7 {
+		t.Fatalf("progress task = %+v; want done 2 of 7", snapshot.Task)
+	}
+
+	hub.TaskFinished(TaskState{Key: "import", Label: "Importing", Done: 7, Total: 7, Err: "boom"})
+	if snapshot = model.Snapshot(); snapshot.Task != nil {
+		t.Fatalf("finished kept a task in the mirror: %+v", snapshot.Task)
+	}
+}
+
 func TestHubSeedsStoredTagsIntoFreshModel(t *testing.T) {
 	model := appstatus.New("1.2.3")
 	hub := NewHub(model, func(Event) error { return nil })

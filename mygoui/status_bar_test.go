@@ -25,6 +25,52 @@ func TestStatusBarVersionOpensAbout(t *testing.T) {
 	}
 }
 
+func TestStatusBarShowsBackgroundTask(t *testing.T) {
+	model := app.NewStatusModel("26.11.8")
+	model.SetTask(app.Task{Key: "import", Label: "导入订阅源", Done: 1, Total: 3})
+	status := NewStatusBar(model, nil)
+
+	tester := ui.NewTester(status.View, 640, 60)
+	tester.Frame()
+
+	if !tester.HasText("导入订阅源") || !tester.HasText("1/3") {
+		t.Fatal("status bar is missing the running task with its progress")
+	}
+}
+
+func TestStatusBarHidesFinishedTask(t *testing.T) {
+	model := app.NewStatusModel("26.11.8")
+	model.SetTask(app.Task{Key: "import", Label: "导入订阅源", Done: 3, Total: 3})
+	model.ClearTask()
+	status := NewStatusBar(model, nil)
+
+	tester := ui.NewTester(status.View, 640, 60)
+	tester.Frame()
+
+	if tester.HasText("导入订阅源") {
+		t.Fatal("a finished task stayed in the status bar")
+	}
+	if !tester.HasText("0 订阅源") {
+		t.Fatal("the status bar lost its steady content")
+	}
+}
+
+func TestStatusBarShowsIndeterminateTask(t *testing.T) {
+	model := app.NewStatusModel("26.11.8")
+	model.SetTask(app.Task{Key: "extract", Label: "提取全文"})
+	status := NewStatusBar(model, nil)
+
+	tester := ui.NewTester(status.View, 640, 60)
+	tester.Frame()
+
+	if !tester.HasText("提取全文") {
+		t.Fatal("status bar is missing the running task label")
+	}
+	if tester.HasText("0/0") {
+		t.Fatal("an indeterminate task showed a progress fraction")
+	}
+}
+
 func TestStatusBarShowsFeedErrorBesideLastRefresh(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
 	fetched := time.Now().Add(-2 * time.Hour)
