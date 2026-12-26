@@ -69,6 +69,9 @@ func (f SortField) normalize() SortField {
 // carries, so the status bar keeps its single line.
 const maxExtractTitleRunes = 24
 
+// imageTaskLabel names a viewer image download in the status bar.
+const imageTaskLabel = "下载图片"
+
 // Posts is the post service the frontend calls.
 type Posts struct {
 	store *store.Store
@@ -82,6 +85,18 @@ type Posts struct {
 	extractMu   sync.Mutex
 	extractKey  string
 	extractDone chan struct{}
+
+	// viewerMu guards the viewer image download in flight. Viewer loads
+	// are exclusive the same way extractions are: a request for another
+	// image cancels the one the viewer left behind.
+	viewerMu  sync.Mutex
+	viewerKey string
+	viewerReq *imageRequest
+
+	// attachMu guards the attachment downloads in flight. Attachments do
+	// not supersede each other: the user explicitly asked for every file.
+	attachMu   sync.Mutex
+	attachReqs map[string]*attachmentRequest
 }
 
 // NewPosts serves the posts of st.
@@ -104,7 +119,13 @@ func NewPostsWithMedia(st *store.Store, mediaCache *media.Cache) *Posts {
 // runs extractions on queue. A nil queue keeps the extractions inline; a
 // nil hub only skips the broadcasts.
 func NewPostsWithMediaAndHub(st *store.Store, mediaCache *media.Cache, hub *appevent.Hub, queue *task.Queue) *Posts {
-	return &Posts{store: st, media: mediaCache, hub: hub, queue: queue}
+	return &Posts{
+		store:      st,
+		media:      mediaCache,
+		hub:        hub,
+		queue:      queue,
+		attachReqs: make(map[string]*attachmentRequest),
+	}
 }
 
 // broadcastFeeds publishes the complete subscription state.
@@ -121,7 +142,8 @@ type ArticleImage struct {
 }
 
 // LoadImage validates and loads an article image in Go. Remote images are
-// loaded only from the local cache.
+// loaded only from the local cache. The render path calls this per frame for
+// the article list thumbnails, so it stays synchronous and never queues.
 func (p *Posts) LoadImage(ctx context.Context, source string) (ArticleImage, error) {
 	if p.media == nil {
 		return ArticleImage{}, errors.New("the image viewer is unavailable")
@@ -131,6 +153,89 @@ func (p *Posts) LoadImage(ctx context.Context, source string) (ArticleImage, err
 	if err != nil {
 		return ArticleImage{}, fmt.Errorf("could not load the image: %w", err)
 	}
+	return p.readImage(entry)
+}
+
+// LoadImageForViewer loads an article image for the image viewer, which the
+// user explicitly waits on. A source whose bytes are already usable answers
+// synchronously; a remote download runs as an interactive task on a queued
+// service, superseding the download of the image the viewer left behind.
+// The caller context only bounds the wait; the download runs on the queue's
+// context, and the task's Done signal releases the wait whatever becomes of
+// the task. The render path keeps calling LoadImage directly, which loads
+// thumbnails per frame and never queues.
+func (p *Posts) LoadImageForViewer(ctx context.Context, source string) (ArticleImage, error) {
+	if p.media == nil {
+		return ArticleImage{}, errors.New("the image viewer is unavailable")
+	}
+	if entry, ok := p.media.Peek(source); ok {
+		return p.readImage(entry)
+	}
+	if p.queue == nil {
+		return p.LoadImage(ctx, source)
+	}
+
+	key := imageTaskKey(source)
+	p.viewerMu.Lock()
+	if p.viewerReq != nil && p.viewerKey == key {
+		// The same image is already queued or running: the run in flight
+		// covers this request.
+		req := p.viewerReq
+		p.viewerMu.Unlock()
+		return req.result()
+	}
+	if p.viewerReq != nil {
+		// Viewer downloads are exclusive: the user moved on, so the run
+		// they left behind stops before this one queues up.
+		p.queue.Cancel(p.viewerKey)
+	}
+
+	req := &imageRequest{done: make(chan struct{})}
+	taskDone := make(chan struct{})
+	submitted := p.queue.SubmitInteractive(task.Task{
+		Key:   key,
+		Label: imageTaskLabel,
+		Run: func(taskCtx context.Context, _ func(int)) error {
+			image, err := p.LoadImage(taskCtx, source)
+			req.complete(image, err)
+			return err
+		},
+		Done: taskDone,
+	})
+	if !submitted {
+		// The queue only refuses a closed or saturated one; downloading
+		// inline keeps the viewer working without it.
+		p.viewerMu.Unlock()
+		return p.LoadImage(ctx, source)
+	}
+	p.viewerKey, p.viewerReq = key, req
+	p.viewerMu.Unlock()
+
+	if err := waitTask(ctx, taskDone); err != nil {
+		p.forgetViewerImage(key, req)
+		return ArticleImage{}, err
+	}
+	p.forgetViewerImage(key, req)
+	return req.result()
+}
+
+// forgetViewerImage releases the viewer slot once its wait has ended, so a
+// later image runs a fresh download instead of joining a finished task. The
+// abandon runs whatever became of the slot: a waiter whose task left the
+// queue without running — cancelled by a superseding image or dropped on
+// close — must not block on a result nobody will write. A run that stored
+// its outcome keeps it; abandon only covers the requests without one.
+func (p *Posts) forgetViewerImage(key string, req *imageRequest) {
+	p.viewerMu.Lock()
+	if p.viewerKey == key && p.viewerReq == req {
+		p.viewerKey, p.viewerReq = "", nil
+	}
+	p.viewerMu.Unlock()
+	req.abandon(errors.New("the image download was dropped"))
+}
+
+// readImage reads the bytes of a cache entry and builds the viewer payload.
+func (p *Posts) readImage(entry media.Entry) (ArticleImage, error) {
 	data, err := p.media.Read(entry)
 	if err != nil {
 		return ArticleImage{}, fmt.Errorf("could not load the image: %w", err)
@@ -412,6 +517,161 @@ func extractLabel(title string) string {
 		title = string(runes[:maxExtractTitleRunes]) + "…"
 	}
 	return "提取全文：" + title
+}
+
+// imageTaskKey is the queue key of a viewer image download. The normalized
+// address keeps repeated requests for one image merging into its run; the
+// raw source covers the local protocol and data forms the normalize policy
+// rejects.
+func imageTaskKey(source string) string {
+	if normalized, ok := media.NormalizedSource(source); ok {
+		return "media:" + normalized
+	}
+	return "media:" + strings.TrimSpace(source)
+}
+
+// attachmentTaskKey is the queue key of one attachment download. The target
+// path joins the key because two saves of one address to different paths are
+// two downloads; the same address to the same path merges into one.
+func attachmentTaskKey(source, destPath string) string {
+	return imageTaskKey(source) + "@" + destPath
+}
+
+// imageRequest tracks one viewer image download. The submitter closes done
+// after the task left the queue, so joined waiters always read a final
+// result: the outcome the run wrote, or the reason it never ran.
+type imageRequest struct {
+	done      chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	image     ArticleImage
+	err       error
+	ran       bool
+}
+
+// complete stores the outcome of a run that executed and releases the
+// waiters.
+func (r *imageRequest) complete(image ArticleImage, err error) {
+	r.mu.Lock()
+	r.image, r.err, r.ran = image, err, true
+	r.mu.Unlock()
+	r.closeOnce.Do(func() { close(r.done) })
+}
+
+// abandon releases the waiters of a task that left the queue without
+// running, leaving the outcome of a completed run untouched.
+func (r *imageRequest) abandon(err error) {
+	r.mu.Lock()
+	if !r.ran {
+		r.err = err
+	}
+	r.mu.Unlock()
+	r.closeOnce.Do(func() { close(r.done) })
+}
+
+// result waits for done and reads the stored outcome.
+func (r *imageRequest) result() (ArticleImage, error) {
+	<-r.done
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.image, r.err
+}
+
+// attachmentRequest tracks one attachment download the same way imageRequest
+// tracks a viewer image; only the error carries the outcome.
+type attachmentRequest struct {
+	done      chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	err       error
+	ran       bool
+}
+
+// complete stores the outcome of a run that executed and releases the
+// waiters.
+func (r *attachmentRequest) complete(err error) {
+	r.mu.Lock()
+	r.err, r.ran = err, true
+	r.mu.Unlock()
+	r.closeOnce.Do(func() { close(r.done) })
+}
+
+// abandon releases the waiters of a task that left the queue without
+// running, leaving the outcome of a completed run untouched.
+func (r *attachmentRequest) abandon(err error) {
+	r.mu.Lock()
+	if !r.ran {
+		r.err = err
+	}
+	r.mu.Unlock()
+	r.closeOnce.Do(func() { close(r.done) })
+}
+
+// result waits for done and reads the stored outcome.
+func (r *attachmentRequest) result() error {
+	<-r.done
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
+}
+
+// DownloadAttachment saves a post attachment to destPath, which the native
+// save dialog chose. On a queued service it runs as an interactive task the
+// user explicitly waits on, and a repeated save of one address to the same
+// path joins the run in flight instead of downloading twice; the save dialog
+// and its completion feedback stay with the caller. The caller context only
+// bounds the wait; the download runs on the queue's context.
+func (p *Posts) DownloadAttachment(ctx context.Context, source, destPath string) error {
+	if p.queue == nil {
+		return media.DownloadFile(ctx, source, destPath)
+	}
+
+	key := attachmentTaskKey(source, destPath)
+	p.attachMu.Lock()
+	if req, ok := p.attachReqs[key]; ok {
+		p.attachMu.Unlock()
+		return req.result()
+	}
+
+	req := &attachmentRequest{done: make(chan struct{})}
+	taskDone := make(chan struct{})
+	submitted := p.queue.SubmitInteractive(task.Task{
+		Key:   key,
+		Label: "下载附件：" + media.FileName(source),
+		Run: func(taskCtx context.Context, _ func(int)) error {
+			err := media.DownloadFile(taskCtx, source, destPath)
+			req.complete(err)
+			return err
+		},
+		Done: taskDone,
+	})
+	if !submitted {
+		// The queue only refuses a closed or saturated one; downloading
+		// inline keeps the save working without it.
+		p.attachMu.Unlock()
+		return media.DownloadFile(ctx, source, destPath)
+	}
+	p.attachReqs[key] = req
+	p.attachMu.Unlock()
+
+	if err := waitTask(ctx, taskDone); err != nil {
+		p.forgetAttachment(key, req)
+		return err
+	}
+	p.forgetAttachment(key, req)
+	return req.result()
+}
+
+// forgetAttachment releases the attachment slot once its wait has ended, so
+// a later save of the same target starts a fresh download instead of joining
+// a finished task.
+func (p *Posts) forgetAttachment(key string, req *attachmentRequest) {
+	p.attachMu.Lock()
+	if p.attachReqs[key] == req {
+		delete(p.attachReqs, key)
+		req.abandon(errors.New("the attachment download was dropped"))
+	}
+	p.attachMu.Unlock()
 }
 
 // remoteResourcesGoProxy reports whether article bodies of the feed should be

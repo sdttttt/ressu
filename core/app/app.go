@@ -310,7 +310,8 @@ func (a *App) ArticleImage(ctx context.Context, source string) ([]byte, error) {
 
 // DownloadEnclosure saves a post attachment through the native save dialog.
 // The address must pass the public-URL policy before the dialog opens; the
-// download itself streams through the guarded media client.
+// download itself runs on the background task queue as an interactive task,
+// and the dialog's completion feedback stays with the caller.
 func (a *App) DownloadEnclosure(ctx context.Context, parent WindowHandle, source string) error {
 	if err := media.ValidateSource(source); err != nil {
 		return err
@@ -322,7 +323,7 @@ func (a *App) DownloadEnclosure(ctx context.Context, parent WindowHandle, source
 	if path == "" {
 		return nil
 	}
-	return media.DownloadFile(ctx, source, path)
+	return a.posts.DownloadAttachment(ctx, source, path)
 }
 
 // ListPosts returns a page of posts.
