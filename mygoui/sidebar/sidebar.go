@@ -36,11 +36,6 @@ const (
 	feedRowHeight = 34
 	feedRowGap    = 2
 
-	// tabSegWidth is the fixed width of one tab segment, and tabBarInset the
-	// padding between the sliding thumb and its track.
-	tabSegWidth = float32(72)
-	tabBarInset = float32(3)
-
 	// tagDotSize is the side of a tag row's color dot.
 	tagDotSize = float32(10)
 
@@ -423,68 +418,27 @@ func (s *Sidebar) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapsh
 			})
 		})
 	})
-	s.drawTabSwitcher(c, theme, tab, snapshot.ReduceMotion)
+	s.drawTabSwitcher(c, tab)
 }
 
-// drawTabSwitcher draws the two-segment pill that switches the sidebar
-// between the subscription list and the tag list. The thumb slides between
-// the segments on the same spring as the feed selection pill.
-func (s *Sidebar) drawTabSwitcher(c *ui.Context, theme *ui.Theme, tab sidebarTab, reduceMotion bool) {
-	bar := ui.Box(c).FillWidth().Height(feedRowHeight).Radius(8).Background(theme.Surface)
-	bar.Children(func() {
-		thumb := ui.Box(c).
-			Key("tab-thumb").
-			Absolute().
-			Top(tabBarInset).
-			Bottom(tabBarInset).
-			Width(tabSegWidth).
-			Radius(6).
-			Background(theme.Background).
-			Border(1, theme.Border).
-			ZIndex(-1).
-			IgnoreInput(true).
-			Label("侧栏视图")
-		target := tabBarInset + float32(tab)*tabSegWidth
-		if reduceMotion {
-			thumb.Left(thumb.Jump("x", target))
-		} else {
-			thumb.Left(thumb.AnimateTo("x", target, selectionSlide))
-		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			for _, pane := range []sidebarTab{tabFeeds, tabTags} {
-				label := "订阅源"
-				if pane == tabTags {
-					label = "标签"
-				}
-				segment := ui.ButtonBase(c).
-					Key("sidebar-tab-" + keywordOf(pane)).
-					Width(tabSegWidth).
-					Height(feedRowHeight).
-					Label(label)
-				if pane == tab {
-					segment.Children(func() {
-						ui.Text(c, label).FontWeight(600).SingleLine().Ellipsis("…")
-					})
-				} else {
-					segment.Children(func() {
-						ui.Text(c, label).TextColor(theme.TextMuted).SingleLine().Ellipsis("…")
-					})
-					if segment.Hovered() {
-						segment.Background(theme.SurfaceHover)
-					}
-				}
-				if segment.Clicked() && pane != tab {
-					desired := pane
-					// The mirror updates at once so the pane follows the
-					// click; the preference save catches up through the
-					// prefs.changed broadcast.
-					s.model.SetSidebarTab(keywordOf(desired))
-					s.setSearch("")
-					s.runAsync(func() { s.callbacks.SetTab(keywordOf(desired)) })
-				}
-			}
-		})
-	})
+// drawTabSwitcher draws the control that switches the sidebar between the
+// subscription list and the tag list. It is the framework's Segmented, the
+// same control the settings window uses, so its track, hover, and selected
+// looks follow the theme exactly. The segments flip at once: the former
+// sliding thumb is gone, a trade the style consistency buys.
+func (s *Sidebar) drawTabSwitcher(c *ui.Context, tab sidebarTab) {
+	selected := int(tab)
+	if ui.Segmented(c, &selected, "订阅源", "标签").
+		FillEqually().
+		Label("侧栏视图").
+		Changed() {
+		desired := sidebarTab(selected)
+		// The mirror updates at once so the pane follows the click; the
+		// preference save catches up through the prefs.changed broadcast.
+		s.model.SetSidebarTab(keywordOf(desired))
+		s.setSearch("")
+		s.runAsync(func() { s.callbacks.SetTab(keywordOf(desired)) })
+	}
 }
 
 func (s *Sidebar) iconButton(

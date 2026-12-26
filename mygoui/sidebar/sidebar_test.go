@@ -98,6 +98,64 @@ func TestSidebarClicksToggleSelectedFeed(t *testing.T) {
 	}
 }
 
+func TestSidebarTabSwitcherSwitchesPanes(t *testing.T) {
+	model := app.NewStatusModel("")
+	model.SetFeeds(app.StatusFeedsSnapshot{
+		Feeds:  []app.Feed{{ID: 1, Title: "测试源", URL: "https://example.com/feed"}},
+		Unread: 2,
+	})
+	tabs := make(chan string, 2)
+	sidebar := New(model, Callbacks{
+		Icon: func(context.Context, int64) (app.Icon, error) {
+			return app.Icon{}, app.ErrNotFound
+		},
+		SetTab: func(tab string) { tabs <- tab },
+	})
+	sidebar.search = "过滤词"
+
+	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester.Frame()
+
+	if got := model.Snapshot().SidebarTab; got != app.SidebarTabFeeds {
+		t.Fatalf("initial tab = %q, want %q", got, app.SidebarTabFeeds)
+	}
+
+	if err := tester.Click("标签"); err != nil {
+		t.Fatalf("click tags segment: %v", err)
+	}
+	tester.Frame()
+	if got := model.Snapshot().SidebarTab; got != app.SidebarTabTags {
+		t.Errorf("tab after the click = %q, want %q", got, app.SidebarTabTags)
+	}
+	if sidebar.search != "" {
+		t.Errorf("search after switching = %q, want it cleared", sidebar.search)
+	}
+	select {
+	case got := <-tabs:
+		if got != app.SidebarTabTags {
+			t.Errorf("reported tab = %q, want %q", got, app.SidebarTabTags)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the tab change was not reported")
+	}
+
+	if err := tester.Click("订阅源"); err != nil {
+		t.Fatalf("click feeds segment: %v", err)
+	}
+	tester.Frame()
+	if got := model.Snapshot().SidebarTab; got != app.SidebarTabFeeds {
+		t.Errorf("tab after switching back = %q, want %q", got, app.SidebarTabFeeds)
+	}
+	select {
+	case got := <-tabs:
+		if got != app.SidebarTabFeeds {
+			t.Errorf("reported tab = %q, want %q", got, app.SidebarTabFeeds)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the tab change back was not reported")
+	}
+}
+
 func TestSidebarSelectNeighbourClampsToFeedBounds(t *testing.T) {
 	model := app.NewStatusModel("")
 	model.SetFeeds(app.StatusFeedsSnapshot{
