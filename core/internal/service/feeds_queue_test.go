@@ -196,21 +196,33 @@ func TestQueuedRefreshBroadcastsSyncAndTaskEvents(t *testing.T) {
 		t.Fatalf("task finished = %+v; want 3/3 without error", fin.Task)
 	}
 
-	started := eventsOf(t, collector, appevent.EventTaskStarted, 1)
-	if len(started) != 1 || started[0].Task.Key != syncTaskKey ||
+	// Every finished refresh queues the tag backfill behind the batch, so
+	// the sync task's own events are picked out by key.
+	taskEventsOf := func(eid appevent.EventID) []appevent.Event {
+		var found []appevent.Event
+		for _, e := range collector.of(eid) {
+			if e.Task != nil && e.Task.Key == syncTaskKey {
+				found = append(found, e)
+			}
+		}
+		return found
+	}
+	started := taskEventsOf(appevent.EventTaskStarted)
+	if len(started) != 1 ||
 		started[0].Task.Label != syncTaskLabel || started[0].Task.Total != 3 {
 		t.Fatalf("task started = %+v; want %q at 3", started, syncTaskKey)
 	}
 	var taskDone []int
-	for _, e := range eventsOf(t, collector, appevent.EventTaskProgress, 3) {
-		if e.Task.Key != syncTaskKey {
-			t.Fatalf("task progress = %+v; want %q", e.Task, syncTaskKey)
-		}
+	for _, e := range taskEventsOf(appevent.EventTaskProgress) {
 		taskDone = append(taskDone, e.Task.Done)
 	}
 	slices.Sort(taskDone)
 	if !slices.Equal(taskDone, []int{1, 2, 3}) {
 		t.Fatalf("task progress = %v; want one report per feed", taskDone)
+	}
+	taskFinished := taskEventsOf(appevent.EventTaskFinished)
+	if len(taskFinished) != 1 {
+		t.Fatalf("task finished = %+v; want the sync task only", taskFinished)
 	}
 
 	// The sync events keep their original shape: webview consumers must
@@ -340,5 +352,44 @@ func TestQueuedSingleFeedRefreshRunsItsOwnTask(t *testing.T) {
 	fin := waitForFinishedTask(t, collector, feedTaskKey(target.ID))
 	if fin.Task.Err != "" || fin.Task.Done != 1 || fin.Task.Total != 1 {
 		t.Fatalf("finished = %+v; want the single feed completed", fin.Task)
+	}
+}
+
+// TestQueuedRefreshQueuesTheTagBackfill pins the merge hook of the refresh:
+// the finished feed hands the tagging to one whole-archive backfill task,
+// and no caller waits for it.
+func TestQueuedRefreshQueuesTheTagBackfill(t *testing.T) {
+	st := openStore(t)
+	feeds, collector := newQueuedFeeds(t, st)
+	ctx := context.Background()
+
+	// The keyword arrives through the store so the backfill under test is
+	// the only scanner running.
+	rust, err := st.AddTag(store.Tag{Name: "Rust", Color: "red", Keywords: []string{"rust"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, feedXML(itemXML("a", "rust 1.0 发布")))
+	}))
+	t.Cleanup(server.Close)
+
+	feed, err := feeds.Add(ctx, "", server.URL, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, "the stored post to gain the tag", func() bool {
+		post, err := st.Post(feed.ID, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(post.TagIDs, rust.ID)
+	})
+
+	fin := waitForFinishedTask(t, collector, tagBackfillTaskKey)
+	if fin.Task.Err != "" {
+		t.Fatalf("finished = %+v; want a clean backfill", fin.Task)
 	}
 }

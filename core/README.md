@@ -67,7 +67,8 @@ Ressu 阅读器的后端核心。
   （保留文章，只清除错误并更新 `lastFetchedAt`）。失败把错误写入 `Feed.LastError` 并广播
   `feeds.changed`，订阅和已存文章保留。
 - 成功抓取后调用 `store.MergePosts`，再刷新频道元数据与校验器；合并后重新读取 Feed，
-  因为未读数已在事务中重算。
+  因为未读数已在事务中重算。合并到的文章经 `Feeds.autoTagFeed` 交给打标回填任务
+  （队列化服务提交、无队列内联匹配）。
 - OPML：`core/internal/rss/opml.go` 负责解析（跳过无 `xmlUrl` 的目录）和导出；
   `core/internal/service/opml.go` 汇总导入结果（`ImportSummary`），导入复用 `Feeds.Add`。
 - `Posts.List` 在服务端完成未读/星标筛选、搜索和分页，返回 `{posts,total,unread}`；
@@ -79,14 +80,22 @@ Ressu 阅读器的后端核心。
   `post.updated`；`Posts.ToggleRead` 翻转已读并返回最新摘要。
 - `Posts.ExtractFullText` 按需抓原文页提取正文（`core/internal/extract`，readability），
   复用 sanitize 清洗管线，Go 代理模式的文章图片同样重写；结果只经 `post.fulltext` 事件
-  推给阅读层，不落库，重新打开文章时回落到订阅源提供的正文。
+  推给阅读层，不落库，重新打开文章时回落到订阅源提供的正文。队列化的服务把提取作为
+  交互任务（`SubmitInteractive`）执行，插队到后台任务之前：提取互斥，同一时间只跑一篇，
+  提交另一篇文章或 `Posts.CancelExtractExcept` 命中时取消在跑的那篇（`app.SelectPost`
+  在切换文章时调用），等待方经任务的 `Done` 信号得知任务离队；无队列构造器保持内联。
 - 事件由 `internal/event.Hub` 串行发布：先分配递增 `revision`、更新时间，再更新 `status.Model`
   镜像，最后交给 sink。任何改变订阅或未读状态的服务方法都应广播。
 - 后台任务经 `internal/task.Queue` 串行执行：单消费者 goroutine，`SubmitInteractive` 插队到
   背景任务之前，同 key 的任务在 running 或 pending 时合并（重复提交被丢弃），`Cancel` 按
   key 取消 running（经其 context）或直接移除 pending；任务 panic 不影响后续任务。任务生命
   周期广播 `task.started`/`task.progress`/`task.finished`（载荷 `TaskState`，finished 的
-  非空 `Err` 是失败或取消文案），关闭队列时 pending 任务丢弃且不发事件。
+  非空 `Err` 是失败或取消文案），关闭队列时 pending 任务丢弃且不发事件。任务可带 `Done`
+  通道，任务因任何原因离队时关闭（完成、取消、关闭丢弃），供队列外等待方阻塞。
+- 现有两个任务：刷新（`sync`/`sync:feed:<id>`，进度对齐 `sync.*` 事件）与打标回填
+  （`tag-backfill`，无 Total，全量幂等）。回填的三个入口——启动、`Tags.Create` 之后、
+  刷新合并文章之后（`Feeds.autoTagFeed`）——提交同一 key，合并语义把一波触发压成一次
+  扫描；回填进行中新建的标签若错过该次扫描，由下一次触发或启动回填兜底。
 
 ## 持久化
 

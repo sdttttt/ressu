@@ -15,6 +15,7 @@ import (
 
 	appevent "github.com/sdttttt/ressu/core/internal/event"
 	"github.com/sdttttt/ressu/core/internal/store"
+	"github.com/sdttttt/ressu/core/internal/task"
 )
 
 // matcherTags are the tags the matcher tests ask for, in creation order.
@@ -108,7 +109,7 @@ func newTagsWithEvents(t *testing.T) (*Tags, *store.Store, *eventCollector) {
 	t.Helper()
 	st := openStore(t)
 	collector := &eventCollector{}
-	return NewTagsWithHub(st, appevent.NewHub(nil, collector.record)), st, collector
+	return NewTagsWithHub(st, appevent.NewHub(nil, collector.record), nil), st, collector
 }
 
 // mergePost stores one post in a feed.
@@ -532,7 +533,7 @@ func TestTagsCreateAndAttachReuseSkipsRescan(t *testing.T) {
 func TestTagsBackfillIsIdempotent(t *testing.T) {
 	st := openStore(t)
 	collector := &eventCollector{}
-	tags := NewTagsWithHub(st, appevent.NewHub(nil, collector.record))
+	tags := NewTagsWithHub(st, appevent.NewHub(nil, collector.record), nil)
 
 	// The tags are added through the store so the backfill under test is the
 	// only scanner running: a Create would start its own background backfill
@@ -606,7 +607,7 @@ func TestTagsBackfillIsIdempotent(t *testing.T) {
 func TestMergeAutoTagsPosts(t *testing.T) {
 	st := openStore(t)
 	collector := &eventCollector{}
-	tags := NewTagsWithHub(st, appevent.NewHub(nil, collector.record))
+	tags := NewTagsWithHub(st, appevent.NewHub(nil, collector.record), nil)
 	rust, err := tags.Create("Rust", []string{"rust"}, "red")
 	if err != nil {
 		t.Fatal(err)
@@ -781,5 +782,119 @@ func TestTagsBroadcastsRegistryChanges(t *testing.T) {
 	changed := collector.of(appevent.EventTagsChanged)
 	if len(changed) != 3 || len(changed[2].Tags.Tags) != 0 {
 		t.Fatalf("delete broadcast = %+v", changed)
+	}
+}
+
+// newQueuedTags serves st through a started task queue and records every
+// broadcast the hub publishes.
+func newQueuedTags(t *testing.T) (*Tags, *store.Store, *eventCollector, *task.Queue) {
+	t.Helper()
+	st := openStore(t)
+	collector := &eventCollector{}
+	hub := appevent.NewHub(nil, collector.record)
+	queue := task.NewQueue(hub)
+	tags := NewTagsWithHub(st, hub, queue)
+	queue.Run()
+	t.Cleanup(queue.Close)
+	return tags, st, collector, queue
+}
+
+// backfillStarts counts how often the tag backfill task started.
+func backfillStarts(c *eventCollector) int {
+	n := 0
+	for _, e := range c.of(appevent.EventTaskStarted) {
+		if e.Task != nil && e.Task.Key == tagBackfillTaskKey {
+			n++
+		}
+	}
+	return n
+}
+
+func TestTagsCreateQueuesTheBackfillTask(t *testing.T) {
+	tags, st, collector, _ := newQueuedTags(t)
+
+	feed, err := st.AddFeed(store.Feed{URL: "https://example.com/feed", Title: "源"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergePost(t, st, feed.ID, store.Post{GUID: "a", Title: "rust 发布", PublishedAt: publishedAt(0)})
+
+	rust, err := tags.Create("Rust", []string{"rust"}, "red")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The queued backfill reaches the stored posts without any caller
+	// waiting on it.
+	waitFor(t, "the created tag to reach the stored posts", func() bool {
+		post, err := st.Post(feed.ID, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Equal(post.TagIDs, []int64{rust.ID})
+	})
+
+	// The task carries the backfill identity with an indeterminate total,
+	// so the status bar shows its label with a spinner only.
+	started := collector.of(appevent.EventTaskStarted)
+	if len(started) != 1 || started[0].Task == nil ||
+		started[0].Task.Key != tagBackfillTaskKey ||
+		started[0].Task.Label != tagBackfillTaskLabel ||
+		started[0].Task.Total != 0 {
+		t.Fatalf("task started = %+v; want one indeterminate %q task", started, tagBackfillTaskKey)
+	}
+	finished := collector.of(appevent.EventTaskFinished)
+	if len(finished) != 1 || finished[0].Task == nil ||
+		finished[0].Task.Key != tagBackfillTaskKey || finished[0].Task.Err != "" {
+		t.Fatalf("task finished = %+v; want a clean %q run", finished, tagBackfillTaskKey)
+	}
+}
+
+// TestTagsQueuedBackfillMergesWhilePending pins the merge-drops-submissions
+// tradeoff: a create during a pending backfill is absorbed, and the scan
+// still covers both tags because it reads the registry when it starts. A
+// create after the scan began is the accepted gap the task comments describe.
+func TestTagsQueuedBackfillMergesWhilePending(t *testing.T) {
+	tags, st, collector, queue := newQueuedTags(t)
+
+	feed, err := st.AddFeed(store.Feed{URL: "https://example.com/feed", Title: "源"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergePost(t, st, feed.ID, store.Post{GUID: "a", Title: "rust 与 go", PublishedAt: publishedAt(0)})
+
+	// Occupy the consumer so the backfill stays pending while the second
+	// create lands.
+	holderStarted := make(chan struct{})
+	release := make(chan struct{})
+	queue.Submit(task.Task{Key: "long", Label: "long", Run: func(context.Context, func(int)) error {
+		close(holderStarted)
+		<-release
+		return nil
+	}})
+	<-holderStarted
+
+	rust, err := tags.Create("Rust", []string{"rust"}, "red")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goTag, err := tags.Create("Go", []string{"go"}, "blue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backfillStarts(collector) != 0 {
+		t.Fatal("the backfill started while the queue was busy")
+	}
+
+	close(release)
+	waitFor(t, "both tags to reach the stored posts", func() bool {
+		post, err := st.Post(feed.ID, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(post.TagIDs, rust.ID) && slices.Contains(post.TagIDs, goTag.ID)
+	})
+	if backfillStarts(collector) != 1 {
+		t.Fatalf("tag-backfill starts = %d; want the merged pair to run once", backfillStarts(collector))
 	}
 }

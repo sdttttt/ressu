@@ -26,7 +26,7 @@ func newTagTestActions(t *testing.T) (*App, *fakeUI, *store.Store, *appstatus.Mo
 	})
 	model := appstatus.New("test")
 	hub := appevent.NewHub(model, nil)
-	tags := service.NewTagsWithHub(st, hub)
+	tags := service.NewTagsWithHub(st, hub, nil)
 	status := service.NewStatus(hub, nil)
 	ui := &fakeUI{}
 	actions := New(nil, nil, tags, service.NewSettings(st), status, hub, ui)

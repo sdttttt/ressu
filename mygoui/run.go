@@ -102,8 +102,8 @@ func Run() {
 	queue.Run()
 	defer queue.Close()
 	hub.FeedsChanged(feeds.List())
-	posts := appcore.NewPostsWithMediaAndHub(st, articleMedia, hub)
-	tags := appcore.NewTagsWithHub(st, hub)
+	posts := appcore.NewPostsWithMediaAndHub(st, articleMedia, hub, queue)
+	tags := appcore.NewTagsWithHub(st, hub, queue)
 	// Seed the stored tags into the model the same way runtime changes
 	// reach it, so the tags pane draws them on start; the registry
 	// otherwise only arrives with the first tag change of the run.
@@ -130,14 +130,6 @@ func Run() {
 	})
 	nativeUI := NewNativeUI(notifications, confirmations)
 	actions := appcore.New(feeds, posts, tags, settings, status, hub, nativeUI)
-	// Backfill the tag keywords once, additively, without holding startup:
-	// every run finds nothing new unless tags changed.
-	go func() {
-		if _, err := tags.Backfill(); err != nil {
-			slog.Warn("tag backfill on start failed",
-				"operation", "app.startTagBackfill", "error", err)
-		}
-	}()
 	sidebar := appsidebar.New(statusModel, SidebarCallbacks(actions))
 	postList := apppostlist.New(statusModel, PostListCallbacks(actions))
 	postHeader := apppostheader.New(statusModel, PostHeaderCallbacks(actions))
@@ -166,14 +158,18 @@ func Run() {
 		setMenu(actions, help.Show)
 		about := newAboutInfo(app.Version())
 		if _, err := openWindow(statusModel, pageReady, func() {
-			if !prefs.RefreshOnStart {
-				return
-			}
 			go func() {
-				if _, err := feeds.RefreshStale(context.Background()); err != nil {
-					slog.Warn("refresh on start failed",
-						"operation", "app.startRefresh", "error", err)
+				if prefs.RefreshOnStart {
+					if _, err := feeds.RefreshStale(context.Background()); err != nil && !errors.Is(err, appcore.ErrRefreshing) {
+						slog.Warn("refresh on start failed",
+							"operation", "app.startRefresh", "error", err)
+					}
 				}
+				// The queued backfill lands behind the startup refresh:
+				// FIFO order puts fresh posts before stale tags, and the
+				// merge semantics still collapse it with any backfill a
+				// finished refresh queued itself.
+				tags.EnqueueBackfill()
 			}()
 		}, foreground, app.IsActive, about, notifications, confirmations, help, sidebar, postHeader, postList, actions); err != nil {
 			fatal("main window creation failed", err)

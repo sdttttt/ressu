@@ -103,15 +103,24 @@ func (f *Feeds) broadcastFeeds() {
 	}
 }
 
-// autoTagFeed matches the stored posts of a feed against the tag keywords
-// and appends the hits to their tags. A failure is logged and skipped: the
-// tags are additive data the next refresh or backfill catches up on, so a
-// failed match never fails the merge itself.
+// autoTagFeed runs after posts of a feed changed: on a queued service it
+// submits one whole-archive tag-backfill task whose merge semantics absorb
+// the rest of the batch, so a refresh of many feeds stacks a single scan
+// instead of one per feed; a nil queue tags the feed inline as before. The
+// queued scan is additive and idempotent, so covering the untouched feeds
+// too costs one redundant pass and keeps every entry point on one task. A
+// failure is logged and skipped: the tags are additive data the next
+// refresh or backfill catches up on, so a failed match never fails the
+// merge itself.
 func (f *Feeds) autoTagFeed(feedID int64) {
-	if _, err := tagFeed(f.store, f.store.Tags(), feedID); err != nil {
-		slog.Warn("feed auto-tag failed",
-			"operation", "feeds.autoTag", "feedId", feedID, "error", err)
+	if f.queue == nil {
+		if _, err := tagFeed(f.store, f.store.Tags(), feedID); err != nil {
+			slog.Warn("feed auto-tag failed",
+				"operation", "feeds.autoTag", "feedId", feedID, "error", err)
+		}
+		return
 	}
+	f.queue.Submit(newTagBackfillTask(f.store, f.hub))
 }
 
 // feedsSnapshot combines the subscriptions and their total unread count with
