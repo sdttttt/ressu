@@ -24,7 +24,7 @@ func TestStitchSnapshotOpensNativeViewer(t *testing.T) {
 
 	ui := &fakeUI{}
 	ui.savePath = filepath.Join(t.TempDir(), "snapshot.png")
-	actions := New(nil, service.NewPosts(st), service.NewSettings(st), nil, nil, ui)
+	actions := New(nil, service.NewPosts(st), nil, service.NewSettings(st), nil, nil, ui)
 	capture := testSnapshotCapture(t, 4, 2)
 	tiles := []service.SnapshotTile{{
 		Offset: 0,
@@ -62,7 +62,7 @@ func TestStitchSnapshotRejectsInvalidTiles(t *testing.T) {
 	})
 
 	ui := &fakeUI{}
-	actions := New(nil, service.NewPosts(st), service.NewSettings(st), nil, nil, ui)
+	actions := New(nil, service.NewPosts(st), nil, service.NewSettings(st), nil, nil, ui)
 	if err := actions.stitchSnapshot(WindowHandle{}, "", nil); err == nil {
 		t.Fatal("stitchSnapshot(WindowHandle{}, \"\", nil) did not fail")
 	}

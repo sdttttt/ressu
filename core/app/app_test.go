@@ -157,7 +157,7 @@ func newTestActions(t *testing.T) (*App, *fakeUI) {
 	})
 	ui := &fakeUI{}
 	settings := service.NewSettings(st)
-	return New(nil, nil, settings, nil, nil, ui), ui
+	return New(nil, nil, nil, settings, nil, nil, ui), ui
 }
 
 func TestOpenLinkRejectsUnsafeURL(t *testing.T) {
@@ -357,7 +357,7 @@ func newMarkAllReadTestActions(t *testing.T) (*App, *fakeUI, *store.Store) {
 		}
 	})
 	ui := &fakeUI{}
-	return New(service.NewFeeds(st), service.NewPosts(st), nil, nil, nil, ui), ui, st
+	return New(service.NewFeeds(st), service.NewPosts(st), nil, nil, nil, nil, ui), ui, st
 }
 
 // addFeedWithUnreadPosts stores one feed with count fresh unread posts.
@@ -394,7 +394,7 @@ func newRemovalTestActions(t *testing.T) (*App, *fakeUI, *store.Store) {
 	})
 	ui := &fakeUI{}
 	feeds := service.NewFeeds(st)
-	return New(feeds, nil, nil, nil, nil, ui), ui, st
+	return New(feeds, nil, nil, nil, nil, nil, ui), ui, st
 }
 
 func TestOpenLinkUsesConfiguredSurface(t *testing.T) {
@@ -521,6 +521,7 @@ func TestAddAndSelectFeedMirrorsSelection(t *testing.T) {
 	actions := New(
 		service.NewFeedsWithHub(st, hub),
 		service.NewPosts(st),
+		nil,
 		service.NewSettings(st),
 		service.NewStatus(hub, nil),
 		nil,
@@ -564,6 +565,7 @@ func TestMoveFeedReordersSubscriptions(t *testing.T) {
 	actions := New(
 		service.NewFeedsWithHub(st, hub),
 		service.NewPosts(st),
+		nil,
 		service.NewSettings(st),
 		service.NewStatus(hub, nil),
 		nil,
@@ -614,7 +616,7 @@ func TestDownloadEnclosureSuggestsFileName(t *testing.T) {
 }
 
 func testActions(ui *fakeUI) *App {
-	return New(nil, nil, nil, nil, nil, ui)
+	return New(nil, nil, nil, nil, nil, nil, ui)
 }
 
 func TestOpenLinkStripsTrackingParams(t *testing.T) {

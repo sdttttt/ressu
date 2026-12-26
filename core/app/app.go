@@ -118,6 +118,7 @@ type UI interface {
 type App struct {
 	feeds    *service.Feeds
 	posts    *service.Posts
+	tags     *service.Tags
 	settings *service.Settings
 	status   *service.Status
 	hub      *appevent.Hub
@@ -128,6 +129,7 @@ type App struct {
 func New(
 	feeds *service.Feeds,
 	posts *service.Posts,
+	tags *service.Tags,
 	settings *service.Settings,
 	status *service.Status,
 	hub *appevent.Hub,
@@ -136,6 +138,7 @@ func New(
 	return &App{
 		feeds:    feeds,
 		posts:    posts,
+		tags:     tags,
 		settings: settings,
 		status:   status,
 		hub:      hub,
@@ -354,6 +357,25 @@ func (a *App) MarkAllPostsRead(feedID int64) (int, error) {
 // TogglePostStar changes one post's starred state.
 func (a *App) TogglePostStar(feedID int64, guid string) (store.PostSummary, error) {
 	return a.posts.ToggleStar(feedID, guid)
+}
+
+// CreateTag stores a new tag. The name must be unique; an empty color picks
+// a palette color from the name.
+func (a *App) CreateTag(name string, keywords []string, color string) (store.Tag, error) {
+	return a.tags.Create(name, keywords, color)
+}
+
+// CreateAndAttachTag creates a tag and attaches it to one post, for the
+// selection-based creation flow. A stored tag with the same name is attached
+// instead of creating a new one.
+func (a *App) CreateAndAttachTag(name string, keywords []string, color string, ref service.PostRef) (store.Tag, error) {
+	return a.tags.CreateAndAttach(name, keywords, color, ref)
+}
+
+// BackfillTags matches every stored post against the tag keywords once and
+// appends the hits to the tags the posts already carry.
+func (a *App) BackfillTags() (int, error) {
+	return a.tags.Backfill()
 }
 
 // CaptureSnapshot captures the visible page for one scroll position.

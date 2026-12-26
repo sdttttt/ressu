@@ -27,6 +27,8 @@ type (
 	PostSummary = store.PostSummary
 	// Icon is a cached feed icon.
 	Icon = store.Icon
+	// Tag is one stored tag with its keywords.
+	Tag = store.Tag
 )
 
 // Store preference and theme constants.
@@ -90,6 +92,8 @@ type (
 	PostPage = service.PostPage
 	// PostQuery filters and pages the post list.
 	PostQuery = service.PostQuery
+	// PostRef identifies one stored post across feeds.
+	PostRef = service.PostRef
 	// SearchScope selects the fields a post search matches.
 	SearchScope = service.SearchScope
 	// SnapshotCaptureRequest is one scroll-position capture of the reader
@@ -109,6 +113,11 @@ type (
 var (
 	// ErrRefreshing reports a refresh already in progress.
 	ErrRefreshing = service.ErrRefreshing
+	// ErrTagDuplicate reports a tag creation whose name is already taken.
+	ErrTagDuplicate = store.ErrTagDuplicate
+	// ErrTagLimit reports an attach that would push a post past the tags it
+	// may carry.
+	ErrTagLimit = service.ErrTagLimit
 	// SortOrderAscending sorts oldest first.
 	SortOrderAscending = service.SortOrderAscending
 	// SortOrderDescending sorts newest first.
@@ -125,12 +134,21 @@ var (
 	NewSettings             = service.NewSettings
 	NewSettingsWithMedia    = service.NewSettingsWithMedia
 	NewStatus               = service.NewStatus
+	NewTagsWithHub          = service.NewTagsWithHub
 	NewForegroundRefresher  = service.NewForegroundRefresher
+
+	// TagPalette lists the color keywords a tag may use.
+	TagPalette = service.TagPalette
+	// PaletteColorFor picks a palette color from a tag name by hashing it.
+	PaletteColorFor = service.PaletteColorFor
 )
 
 const (
 	// AggregateFeedID addresses the virtual feed that aggregates all posts.
 	AggregateFeedID = service.AggregateFeedID
+
+	// MaxTagsPerPost bounds how many tags a post may carry.
+	MaxTagsPerPost = service.MaxTagsPerPost
 )
 
 // Status mirror types.
