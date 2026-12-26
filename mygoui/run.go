@@ -97,6 +97,10 @@ func Run() {
 	hub.FeedsChanged(feeds.List())
 	posts := appcore.NewPostsWithMediaAndHub(st, articleMedia, hub)
 	tags := appcore.NewTagsWithHub(st, hub)
+	// Seed the stored tags into the model the same way runtime changes
+	// reach it, so the tags pane draws them on start; the registry
+	// otherwise only arrives with the first tag change of the run.
+	hub.TagsChanged(tags.List())
 	settings := appcore.NewSettingsWithMedia(st, articleMedia)
 	pageReady := make(chan struct{}, 1)
 	status := appcore.NewStatus(hub, func() {

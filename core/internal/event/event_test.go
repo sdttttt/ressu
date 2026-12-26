@@ -247,6 +247,27 @@ func TestHubPublishesTagsChanged(t *testing.T) {
 	}
 }
 
+func TestHubSeedsStoredTagsIntoFreshModel(t *testing.T) {
+	model := appstatus.New("1.2.3")
+	hub := NewHub(model, func(Event) error { return nil })
+
+	if snapshot := model.Snapshot(); len(snapshot.Tags) != 0 {
+		t.Fatalf("fresh model tags = %+v, want none", snapshot.Tags)
+	}
+
+	tags := []store.Tag{
+		{ID: 1, Name: "Go", Color: "blue", Keywords: []string{"golang"}},
+		{ID: 2, Name: "Life", Color: "green"},
+	}
+	hub.TagsChanged(tags)
+
+	snapshot := model.Snapshot()
+	if len(snapshot.Tags) != len(tags) ||
+		snapshot.Tags[0].ID != 1 || snapshot.Tags[1].ID != 2 {
+		t.Fatalf("seeded tags = %+v, want %d tags", snapshot.Tags, len(tags))
+	}
+}
+
 func TestHubRoutesFeedAndTagSelection(t *testing.T) {
 	model := appstatus.New("1.2.3")
 	var emitted []Event
