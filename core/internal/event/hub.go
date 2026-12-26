@@ -227,7 +227,7 @@ func (h *Hub) applyLocked(e Event) {
 func (h *Hub) snapshotLocked() Event {
 	snapshot := h.model.Snapshot()
 	return Event{
-		EID:  EventStateSnapshot,
+		EID: EventStateSnapshot,
 		Feeds: &appstatus.FeedsSnapshot{
 			Feeds:  snapshot.Feeds,
 			Unread: snapshot.Unread,

@@ -54,24 +54,6 @@ func waitForFinishedTask(t *testing.T, collector *eventCollector, key string) ap
 	}
 }
 
-// eventsOf waits until the collector recorded at least want events with the
-// given id and returns all of them.
-func eventsOf(t *testing.T, collector *eventCollector, eid appevent.EventID, want int) []appevent.Event {
-	t.Helper()
-	deadline := time.After(queueTimeout)
-	for {
-		events := collector.of(eid)
-		if len(events) >= want {
-			return events
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("timed out waiting for %d %q events; got %d", want, eid, len(events))
-		case <-time.After(time.Millisecond):
-		}
-	}
-}
-
 // holdServer opens a feed server whose requests count into requests and
 // park inside the handler for as long as hold is set. releaseCh unblocks
 // them; close it even when an assertion fails the test early, so the
