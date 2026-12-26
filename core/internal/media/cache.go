@@ -137,19 +137,7 @@ func (c *Cache) Get(ctx context.Context, source string) (Entry, error) {
 	}
 	source = strings.TrimSpace(source)
 	if strings.HasPrefix(strings.ToLower(source), "data:") {
-		data, err := decodeDataURL(source)
-		if err != nil {
-			return Entry{}, err
-		}
-		return Entry{
-			Key:         keyFor(source),
-			SourceURL:   source,
-			ContentType: imageType(data, ""),
-			CreatedAt:   time.Now(),
-			FetchedAt:   time.Now(),
-			LastAttempt: time.Now(),
-			Size:        int64(len(data)),
-		}, nil
+		return dataEntry(source)
 	}
 
 	key, ok := localImageKey(source)
@@ -170,6 +158,69 @@ func (c *Cache) Get(ctx context.Context, source string) (Entry, error) {
 		return Entry{}, ErrInvalidImageSource
 	}
 	return c.getUsable(ctx, key)
+}
+
+// dataEntry builds the cache entry of a data URL without touching the disk.
+func dataEntry(source string) (Entry, error) {
+	data, err := decodeDataURL(source)
+	if err != nil {
+		return Entry{}, err
+	}
+	return Entry{
+		Key:         keyFor(source),
+		SourceURL:   source,
+		ContentType: imageType(data, ""),
+		CreatedAt:   time.Now(),
+		FetchedAt:   time.Now(),
+		LastAttempt: time.Now(),
+		Size:        int64(len(data)),
+	}, nil
+}
+
+// Peek returns the cache entry of source when its bytes are already usable
+// without any network access: a data URL decodes in place and a mapped image
+// answers only while its cached bytes are fresh. It reports false when
+// loading the source would have to download, so callers can decide between
+// answering synchronously and handing the work to a background queue.
+func (c *Cache) Peek(source string) (Entry, bool) {
+	if c == nil {
+		return Entry{}, false
+	}
+	source = strings.TrimSpace(source)
+	if strings.HasPrefix(strings.ToLower(source), "data:") {
+		entry, err := dataEntry(source)
+		return entry, err == nil
+	}
+
+	if key, ok := localImageKey(source); ok {
+		return c.freshEntry(key)
+	}
+
+	viewerURL, ok := c.LocalURL(source)
+	if !ok {
+		return Entry{}, false
+	}
+	parsed, err := url.Parse(viewerURL)
+	if err != nil {
+		return Entry{}, false
+	}
+	key, ok := localImageKey(viewerURL)
+	if !ok || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return Entry{}, false
+	}
+	return c.freshEntry(key)
+}
+
+// freshEntry returns the mapped entry while its bytes are still current
+// enough to answer without a refresh.
+func (c *Cache) freshEntry(key string) (Entry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || !c.imageFresh(entry) {
+		return Entry{}, false
+	}
+	return entry, true
 }
 
 // getUsable returns a stale entry when a refresh failed but older bytes

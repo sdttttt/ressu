@@ -287,9 +287,11 @@ func (a *App) ExportOPML(parent WindowHandle) (string, error) {
 	return path, nil
 }
 
-// OpenImage loads an article image and opens it in the native viewer.
+// OpenImage loads an article image and opens it in the native viewer. The
+// download runs on the background task queue as an interactive task the
+// user waits on; a cached image answers synchronously.
 func (a *App) OpenImage(ctx context.Context, parent WindowHandle, source, alt string) error {
-	image, err := a.posts.LoadImage(ctx, source)
+	image, err := a.posts.LoadImageForViewer(ctx, source)
 	if err != nil {
 		return err
 	}

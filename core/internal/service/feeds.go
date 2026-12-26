@@ -67,11 +67,45 @@ type Feeds struct {
 	iconRequests map[int64]*iconRequest
 }
 
-// iconRequest tracks one in-flight icon resolution so repeated calls share it.
+// iconRequest tracks one in-flight icon resolution so repeated calls share
+// it. The submitter closes done after the task left the queue, so joined
+// waiters always read a final result: the outcome the run wrote, or the
+// reason it never ran.
 type iconRequest struct {
-	done chan struct{}
-	icon store.Icon
-	err  error
+	done      chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	icon      store.Icon
+	err       error
+	ran       bool
+}
+
+// complete stores the outcome of a run that executed and releases the
+// waiters.
+func (r *iconRequest) complete(icon store.Icon, err error) {
+	r.mu.Lock()
+	r.icon, r.err, r.ran = icon, err, true
+	r.mu.Unlock()
+	r.closeOnce.Do(func() { close(r.done) })
+}
+
+// abandon releases the waiters of a task that left the queue without
+// running, leaving the outcome of a completed run untouched.
+func (r *iconRequest) abandon(err error) {
+	r.mu.Lock()
+	if !r.ran {
+		r.err = err
+	}
+	r.mu.Unlock()
+	r.closeOnce.Do(func() { close(r.done) })
+}
+
+// result waits for done and reads the stored outcome.
+func (r *iconRequest) result() (store.Icon, error) {
+	<-r.done
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.icon, r.err
 }
 
 // NewFeeds serves the subscriptions of st.
@@ -171,19 +205,86 @@ func (f *Feeds) Icon(ctx context.Context, id int64) (store.Icon, error) {
 }
 
 // fetchIcon resolves one feed's icon once, sharing a single network request
-// with concurrent calls for the same subscription.
+// with concurrent calls for the same subscription. On a queued service the
+// resolution runs as a background task: icon prefetches line up behind the
+// queued refreshes instead of racing them, while a cached icon keeps
+// answering synchronously through Icon.
 func (f *Feeds) fetchIcon(ctx context.Context, feed store.Feed) (store.Icon, error) {
 	f.iconMu.Lock()
 	if request, ok := f.iconRequests[feed.ID]; ok {
 		f.iconMu.Unlock()
-		<-request.done
-		return request.icon, request.err
+		return request.result()
 	}
 
 	request := &iconRequest{done: make(chan struct{})}
 	f.iconRequests[feed.ID] = request
+	if f.queue == nil {
+		f.iconMu.Unlock()
+		icon, err := f.resolveIcon(ctx, feed)
+		f.forgetInlineIconRequest(feed.ID, request)
+		request.complete(icon, err)
+		return icon, err
+	}
+
+	taskDone := make(chan struct{})
+	submitted := f.queue.Submit(task.Task{
+		Key:   iconTaskKey(feed.ID),
+		Label: "抓取图标：" + feed.Title,
+		Run: func(taskCtx context.Context, _ func(int)) error {
+			icon, err := f.resolveIcon(taskCtx, feed)
+			request.complete(icon, err)
+			return err
+		},
+		Done: taskDone,
+	})
+	if !submitted {
+		// The queue only refuses a closed or saturated one; resolving
+		// inline keeps the icon working without it.
+		f.iconMu.Unlock()
+		icon, err := f.resolveIcon(ctx, feed)
+		f.forgetInlineIconRequest(feed.ID, request)
+		request.complete(icon, err)
+		return icon, err
+	}
 	f.iconMu.Unlock()
 
+	if err := waitTask(ctx, taskDone); err != nil {
+		f.forgetIconRequest(feed.ID, request)
+		return store.Icon{}, err
+	}
+	f.forgetIconRequest(feed.ID, request)
+	return request.result()
+}
+
+// forgetIconRequest releases the request slot once its wait has ended, so a
+// later call resolves afresh instead of joining a task that has already left
+// the queue. When the task never ran, the waiters learn why instead of
+// reading a zero icon.
+func (f *Feeds) forgetIconRequest(id int64, request *iconRequest) {
+	f.iconMu.Lock()
+	if f.iconRequests[id] == request {
+		delete(f.iconRequests, id)
+		request.abandon(errors.New("the icon fetch was dropped"))
+	}
+	f.iconMu.Unlock()
+}
+
+// forgetInlineIconRequest releases the request slot of an inline resolution
+// once it has stored its outcome, so a later call resolves afresh instead of
+// joining the finished one; unlike forgetIconRequest it never abandons,
+// because the run always completed.
+func (f *Feeds) forgetInlineIconRequest(id int64, request *iconRequest) {
+	f.iconMu.Lock()
+	if f.iconRequests[id] == request {
+		delete(f.iconRequests, id)
+	}
+	f.iconMu.Unlock()
+}
+
+// resolveIcon downloads one feed icon and caches it, without touching the
+// request bookkeeping: it is the core the inline path and the queued task
+// share.
+func (f *Feeds) resolveIcon(ctx context.Context, feed store.Feed) (store.Icon, error) {
 	image, err := icon.Fetch(ctx, icon.Source{
 		FeedURL: feed.URL,
 		SiteURL: feed.SiteURL,
@@ -194,34 +295,34 @@ func (f *Feeds) fetchIcon(ctx context.Context, feed store.Feed) (store.Icon, err
 			slog.Warn("icon fetch failed",
 				"operation", "feeds.icon", "feedId", feed.ID, "error", err)
 		}
-	} else {
-		request.icon = store.Icon{
-			Meta: store.IconMeta{
-				SourceURL:   image.SourceURL,
-				ContentType: image.ContentType,
-				FetchedAt:   time.Now(),
-			},
-			Data: image.Data,
-		}
-		if err = f.store.PutIcon(feed.ID, request.icon); err != nil {
-			slog.Error("icon cache write failed",
-				"operation", "feeds.icon", "feedId", feed.ID, "error", err)
-		}
-		logging.Debug("icon fetched",
-			"operation", "feeds.icon",
-			"feedId", feed.ID,
-			"contentType", image.ContentType,
-			"bytes", len(image.Data),
-		)
+		return store.Icon{}, err
 	}
-	request.err = err
 
-	f.iconMu.Lock()
-	delete(f.iconRequests, feed.ID)
-	f.iconMu.Unlock()
-	close(request.done)
+	resolved := store.Icon{
+		Meta: store.IconMeta{
+			SourceURL:   image.SourceURL,
+			ContentType: image.ContentType,
+			FetchedAt:   time.Now(),
+		},
+		Data: image.Data,
+	}
+	if err = f.store.PutIcon(feed.ID, resolved); err != nil {
+		slog.Error("icon cache write failed",
+			"operation", "feeds.icon", "feedId", feed.ID, "error", err)
+	}
+	logging.Debug("icon fetched",
+		"operation", "feeds.icon",
+		"feedId", feed.ID,
+		"contentType", image.ContentType,
+		"bytes", len(image.Data),
+	)
+	return resolved, nil
+}
 
-	return request.icon, request.err
+// iconTaskKey is the queue key of one feed's icon fetch. Submissions sharing
+// it merge into the running or pending one.
+func iconTaskKey(id int64) string {
+	return fmt.Sprintf("icon:%d", id)
 }
 
 // iconFresh reports whether a cached icon is complete, fresh, and still tied

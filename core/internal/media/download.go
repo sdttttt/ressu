@@ -67,6 +67,13 @@ func normalizeSource(raw string) (string, bool) {
 	return source, true
 }
 
+// NormalizedSource returns the canonical form of raw when it is an ordinary
+// public http or https image URL. Callers use it to build stable keys that
+// merge duplicate downloads of one address.
+func NormalizedSource(raw string) (string, bool) {
+	return normalizeSource(raw)
+}
+
 // imageType returns a supported bitmap type, preferring bytes over headers.
 // AVIF needs a separate ISO BMFF signature check because http.DetectContentType
 // does not recognize it.
