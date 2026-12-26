@@ -10,7 +10,6 @@ import (
 )
 
 func TestEventValidate(t *testing.T) {
-	syncState := &appstatus.SyncState{Active: true, Total: 1}
 	feeds := &appstatus.FeedsSnapshot{}
 	appearance := &Appearance{Theme: "system", FontSize: "medium"}
 	prefs := &store.Prefs{}
@@ -24,10 +23,7 @@ func TestEventValidate(t *testing.T) {
 		event Event
 		valid bool
 	}{
-		{"snapshot", Event{EID: EventStateSnapshot, Sync: syncState, Feeds: feeds, Appearance: appearance, Selection: selection}, true},
-		{"sync started", Event{EID: EventSyncStarted, Sync: syncState}, true},
-		{"sync progress", Event{EID: EventSyncProgress, Sync: syncState}, true},
-		{"sync finished", Event{EID: EventSyncFinished, Sync: syncState}, true},
+		{"snapshot", Event{EID: EventStateSnapshot, Feeds: feeds, Appearance: appearance, Selection: selection}, true},
 		{"feeds", Event{EID: EventFeedsChanged, Feeds: feeds}, true},
 		{"posts", Event{EID: EventPostsChanged, Posts: posts}, true},
 		{"tags", Event{EID: EventTagsChanged, Tags: &TagsChanged{Tags: []store.Tag{{ID: 1, Name: "Go"}}}}, true},
@@ -40,7 +36,6 @@ func TestEventValidate(t *testing.T) {
 		{"task started", Event{EID: EventTaskStarted, Task: &TaskState{Key: "refresh"}}, true},
 		{"task progress", Event{EID: EventTaskProgress, Task: &TaskState{Key: "refresh", Done: 1, Total: 3}}, true},
 		{"task finished", Event{EID: EventTaskFinished, Task: &TaskState{Key: "refresh", Total: 3, Err: "cancelled"}}, true},
-		{"missing sync", Event{EID: EventSyncStarted}, false},
 		{"missing feeds", Event{EID: EventFeedsChanged}, false},
 		{"missing posts", Event{EID: EventPostsChanged}, false},
 		{"missing tags", Event{EID: EventTagsChanged}, false},
@@ -105,11 +100,9 @@ func TestHubUpdatesModelAndStampsEvents(t *testing.T) {
 		FontSize:  store.FontSizeLarge,
 		PaneSizes: []int{18, 30},
 	})
-	hub.SyncStarted(appstatus.SyncState{Active: true, Total: 2})
-	hub.SyncProgress(appstatus.SyncState{Active: true, Done: 1, Total: 2, FeedID: 1, Feed: "A"})
 	hub.PublishSnapshot()
 
-	if len(emitted) != 10 {
+	if len(emitted) != 8 {
 		t.Fatalf("emitted = %d events", len(emitted))
 	}
 	for i, e := range emitted {
@@ -141,13 +134,10 @@ func TestHubUpdatesModelAndStampsEvents(t *testing.T) {
 		t.Fatalf("prefs pane sizes = %v; want [18 30]", prefsEvent.Prefs.PaneSizes)
 	}
 
-	snapshot := emitted[9]
-	if snapshot.EID != EventStateSnapshot || snapshot.Sync == nil || snapshot.Feeds == nil ||
+	snapshot := emitted[7]
+	if snapshot.EID != EventStateSnapshot || snapshot.Feeds == nil ||
 		snapshot.Appearance == nil || snapshot.Selection == nil {
 		t.Fatalf("snapshot = %+v", snapshot)
-	}
-	if snapshot.Sync.Done != 1 || snapshot.Sync.Total != 2 {
-		t.Errorf("snapshot sync = %+v", snapshot.Sync)
 	}
 	if len(snapshot.Feeds.Feeds) != 1 || snapshot.Feeds.Unread != 3 {
 		t.Errorf("snapshot feeds = %+v", snapshot.Feeds)
@@ -167,7 +157,7 @@ func TestHubUpdatesModelAndStampsEvents(t *testing.T) {
 
 	modelSnapshot := model.Snapshot()
 	if modelSnapshot.CurrentFeedID != 1 || modelSnapshot.FeedCount != 1 ||
-		modelSnapshot.Unread != 3 || modelSnapshot.Sync.Done != 1 {
+		modelSnapshot.Unread != 3 {
 		t.Errorf("model snapshot = %+v", modelSnapshot)
 	}
 	if modelSnapshot.CurrentPost.GUID != "first" || !modelSnapshot.Post.Read ||
@@ -196,7 +186,7 @@ func TestHubSerializesConcurrentPublishes(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			hub.SyncProgress(appstatus.SyncState{Active: true, Total: 1})
+			hub.TaskProgress(TaskState{Key: "refresh", Total: 1})
 		}()
 	}
 	wg.Wait()

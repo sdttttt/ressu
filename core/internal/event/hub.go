@@ -29,21 +29,6 @@ func NewHub(model *appstatus.Model, sink func(Event) error) *Hub {
 	}
 }
 
-// SyncStarted broadcasts the beginning of a refresh batch.
-func (h *Hub) SyncStarted(state appstatus.SyncState) {
-	h.Publish(Event{EID: EventSyncStarted, Sync: &state})
-}
-
-// SyncProgress broadcasts one completed feed in a refresh batch.
-func (h *Hub) SyncProgress(state appstatus.SyncState) {
-	h.Publish(Event{EID: EventSyncProgress, Sync: &state})
-}
-
-// SyncFinished broadcasts the end of a refresh batch.
-func (h *Hub) SyncFinished(state appstatus.SyncState) {
-	h.Publish(Event{EID: EventSyncFinished, Sync: &state})
-}
-
 // FeedsChanged broadcasts the complete subscription state.
 func (h *Hub) FeedsChanged(snapshot appstatus.FeedsSnapshot) {
 	h.Publish(Event{EID: EventFeedsChanged, Feeds: &snapshot})
@@ -191,8 +176,6 @@ func (h *Hub) applyLocked(e Event) {
 	}
 
 	switch e.EID {
-	case EventSyncStarted, EventSyncProgress, EventSyncFinished:
-		h.model.SetSync(*e.Sync)
 	case EventFeedsChanged:
 		h.model.SetFeeds(*e.Feeds)
 	case EventTagsChanged:
@@ -245,7 +228,6 @@ func (h *Hub) snapshotLocked() Event {
 	snapshot := h.model.Snapshot()
 	return Event{
 		EID:  EventStateSnapshot,
-		Sync: &snapshot.Sync,
 		Feeds: &appstatus.FeedsSnapshot{
 			Feeds:  snapshot.Feeds,
 			Unread: snapshot.Unread,

@@ -8,9 +8,6 @@ import (
 	appstatus "github.com/sdttttt/ressu/core/internal/status"
 )
 
-// SyncState reports how a refresh is going.
-type SyncState = appstatus.SyncState
-
 // FeedsSnapshot is the subscription list with the total unread count.
 type FeedsSnapshot = appstatus.FeedsSnapshot
 

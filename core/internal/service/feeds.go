@@ -30,10 +30,11 @@ const autoRefreshInterval = 5 * time.Minute
 // iconTTL bounds how long a resolved feed icon is reused.
 const iconTTL = 7 * 24 * time.Hour
 
-// syncTaskKey is the queue key of a refresh covering more than one feed.
+// SyncTaskKey is the queue key of a refresh covering more than one feed.
 // Submissions sharing it merge into the running or pending one, so a
-// refresh-all absorbs the stale refreshes that fire while it runs.
-const syncTaskKey = "sync"
+// refresh-all absorbs the stale refreshes that fire while it runs. Surfaces
+// match it against the mirrored task to tell a refresh from other tasks.
+const SyncTaskKey = "sync"
 
 // syncTaskLabel names the whole-subscription refresh in the status bar.
 const syncTaskLabel = "刷新订阅源"
@@ -581,7 +582,7 @@ func (f *Feeds) Refresh(ctx context.Context, id int64) (store.Feed, error) {
 // On a queued service the batch runs as one task whose submissions merge
 // while it is pending or running.
 func (f *Feeds) RefreshAll(ctx context.Context) (SyncSummary, error) {
-	return f.enqueueSync(ctx, syncTaskKey, syncTaskLabel, f.store.Feeds())
+	return f.enqueueSync(ctx, SyncTaskKey, syncTaskLabel, f.store.Feeds())
 }
 
 // RefreshStale fetches feeds whose last successful fetch is missing or at
@@ -604,7 +605,7 @@ func (f *Feeds) RefreshStale(ctx context.Context) (SyncSummary, error) {
 		)
 		return SyncSummary{}, nil
 	}
-	return f.enqueueSync(ctx, syncTaskKey, syncTaskLabel, due)
+	return f.enqueueSync(ctx, SyncTaskKey, syncTaskLabel, due)
 }
 
 // enqueueSync submits a whole-batch refresh to the queue and waits for it.
@@ -615,7 +616,6 @@ func (f *Feeds) RefreshStale(ctx context.Context) (SyncSummary, error) {
 func (f *Feeds) enqueueSync(ctx context.Context, key, label string, batch []store.Feed) (SyncSummary, error) {
 	total := len(batch)
 	if total == 0 {
-		f.hub.SyncFinished(SyncState{Total: 0})
 		return SyncSummary{}, nil
 	}
 	if f.queue == nil {
@@ -671,19 +671,14 @@ func feedTaskKey(id int64) string {
 }
 
 // runRefreshBatch fetches the given feeds, two at a time, and reports each
-// one through sync events and the task progress callback.
+// one through the task progress callback, which surfaces the count as
+// task.progress events.
 func (f *Feeds) runRefreshBatch(ctx context.Context, feeds []store.Feed, progress func(done int)) SyncSummary {
 	total := len(feeds)
 	slog.Info("refresh batch started",
 		"operation", "feeds.refreshAll",
 		"total", total,
 	)
-
-	if total == 0 {
-		f.hub.SyncFinished(SyncState{Total: 0})
-		return SyncSummary{}
-	}
-	f.hub.SyncStarted(SyncState{Active: true, Total: total})
 
 	var (
 		wg      sync.WaitGroup
@@ -705,22 +700,18 @@ func (f *Feeds) runRefreshBatch(ctx context.Context, feeds []store.Feed, progres
 
 			mu.Lock()
 			done++
-			state := SyncState{Active: true, Done: done, Total: total, FeedID: feed.ID, Feed: feed.Title}
 			if err != nil {
 				summary.Failed++
-				state.Error = err.Error()
 			} else {
 				summary.Updated++
 				summary.New += added
 			}
-			f.hub.SyncProgress(state)
 			progress(done)
 			mu.Unlock()
 		}(feed)
 	}
 
 	wg.Wait()
-	f.hub.SyncFinished(SyncState{Total: total, Done: total})
 	slog.Info("refresh batch finished",
 		"operation", "feeds.refreshAll",
 		"updated", summary.Updated,

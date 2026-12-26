@@ -9,16 +9,6 @@ import (
 	"github.com/sdttttt/ressu/core/internal/store"
 )
 
-// SyncState reports how a refresh is going.
-type SyncState struct {
-	Active bool   `json:"active"`
-	Done   int    `json:"done"`
-	Total  int    `json:"total"`
-	FeedID int64  `json:"feedId"`
-	Feed   string `json:"feed"`
-	Error  string `json:"error,omitempty"`
-}
-
 // Task is the background task the status bar shows while it runs. Done
 // follows the last reported progress and Total is the progress ceiling,
 // zero meaning indeterminate.
@@ -52,7 +42,6 @@ type PostSelection struct {
 
 // Snapshot is the state needed to draw the native status bar.
 type Snapshot struct {
-	Sync             SyncState
 	Feeds            []store.Feed
 	FeedCount        int
 	Unread           int
@@ -86,7 +75,6 @@ type Snapshot struct {
 // Model stores the service state mirrored by the native status bar.
 type Model struct {
 	mu               sync.RWMutex
-	sync             SyncState
 	feeds            []store.Feed
 	unread           int
 	tagUnreads       map[int64]int
@@ -130,17 +118,6 @@ func (m *Model) SetChanged(changed func()) {
 	m.mu.Lock()
 	m.changed = changed
 	m.mu.Unlock()
-}
-
-// SetSync mirrors a refresh progress update.
-func (m *Model) SetSync(state SyncState) {
-	m.mu.Lock()
-	m.sync = state
-	changed := m.changed
-	m.mu.Unlock()
-	if changed != nil {
-		changed()
-	}
 }
 
 // SetFeeds mirrors the subscription list and total unread count.
@@ -421,7 +398,6 @@ func (m *Model) Snapshot() Snapshot {
 		task = &copied
 	}
 	snapshot := Snapshot{
-		Sync:             m.sync,
 		Feeds:            feeds,
 		FeedCount:        len(feeds),
 		Unread:           m.unread,

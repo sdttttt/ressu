@@ -19,11 +19,6 @@ const (
 
 	// Domain events describe reader data and are published by the service
 	// layer. Every frontend consumes them.
-	EventSyncStarted EventID = "sync.started"
-	// EventSyncProgress reports one completed feed in a refresh batch.
-	EventSyncProgress EventID = "sync.progress"
-	// EventSyncFinished announces the end of a refresh batch.
-	EventSyncFinished EventID = "sync.finished"
 	// EventFeedsChanged carries the complete subscription state.
 	EventFeedsChanged EventID = "feeds.changed"
 	// EventPostsChanged says which feed's posts changed.
@@ -110,7 +105,6 @@ type Event struct {
 	EID           EventID                  `json:"eid"`
 	Revision      uint64                   `json:"revision"`
 	OccurredAt    time.Time                `json:"occurredAt"`
-	Sync          *appstatus.SyncState     `json:"sync"`
 	Feeds         *appstatus.FeedsSnapshot `json:"feeds"`
 	Posts         *PostsChanged            `json:"posts"`
 	Tags          *TagsChanged             `json:"tags"`
@@ -131,12 +125,8 @@ type Event struct {
 func (e Event) Validate() error {
 	switch e.EID {
 	case EventStateSnapshot:
-		if e.Sync == nil || e.Feeds == nil || e.Appearance == nil || e.Selection == nil {
+		if e.Feeds == nil || e.Appearance == nil || e.Selection == nil {
 			return fmt.Errorf("event %q is missing snapshot state", e.EID)
-		}
-	case EventSyncStarted, EventSyncProgress, EventSyncFinished:
-		if e.Sync == nil {
-			return fmt.Errorf("event %q is missing sync state", e.EID)
 		}
 	case EventFeedsChanged:
 		if e.Feeds == nil {

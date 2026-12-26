@@ -156,6 +156,11 @@ const (
 
 	// MaxTagsPerPost bounds how many tags a post may carry.
 	MaxTagsPerPost = service.MaxTagsPerPost
+
+	// SyncTaskKey is the queue key of the whole-subscription refresh task,
+	// which the sidebar matches against the mirrored task to disable its
+	// refresh button while a refresh-all runs.
+	SyncTaskKey = service.SyncTaskKey
 )
 
 // Status mirror types.

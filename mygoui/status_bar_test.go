@@ -71,6 +71,24 @@ func TestStatusBarShowsIndeterminateTask(t *testing.T) {
 	}
 }
 
+func TestStatusBarShowsOnlyTheTaskSpinnerForRefresh(t *testing.T) {
+	model := app.NewStatusModel("26.11.8")
+	model.SetTask(app.Task{Key: app.SyncTaskKey, Label: "刷新订阅源", Done: 1, Total: 4})
+	status := NewStatusBar(model, nil)
+
+	tester := ui.NewTester(status.View, 640, 60)
+	tester.Frame()
+
+	if !tester.HasText("刷新订阅源") || !tester.HasText("1/4") {
+		t.Fatal("status bar is missing the refresh task progress")
+	}
+	// A retired sync broadcast drove a second loading spinner; its copy
+	// must stay gone so a refresh renders exactly one indicator.
+	if tester.HasText("正在刷新") {
+		t.Fatal("the retired sync spinner is still rendered")
+	}
+}
+
 func TestStatusBarShowsFeedErrorBesideLastRefresh(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
 	fetched := time.Now().Add(-2 * time.Hour)

@@ -414,9 +414,10 @@ func (s *Sidebar) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapsh
 				addAction = func() { s.runAsync(func() { s.callbacks.OpenAddTag(s.window) }) }
 			}
 			s.iconButton(c, theme, appicon.Plus, addLabel, true, addAction)
-			s.iconButton(c, theme, appicon.Refresh, "刷新全部", !snapshot.Sync.Active, func() {
-				s.runAsync(s.callbacks.RefreshAll)
-			})
+			s.iconButton(c, theme, appicon.Refresh, "刷新全部",
+				snapshot.Task == nil || snapshot.Task.Key != app.SyncTaskKey, func() {
+					s.runAsync(s.callbacks.RefreshAll)
+				})
 			s.iconButton(c, theme, appicon.Settings, "设置", true, func() {
 				s.runAsync(func() { s.callbacks.OpenSettings(s.window) })
 			})
@@ -745,9 +746,6 @@ func (s *Sidebar) drawFeed(
 			title = title.Bold()
 		}
 		title.Ellipsis("…")
-		if snapshot.Sync.Active && snapshot.Sync.FeedID == feed.ID {
-			ui.Spinner(c)
-		}
 		if feed.LastError != "" {
 			ui.Box(c).Size(8, 8).Radius(4).Background(theme.Danger).
 				Description(feed.LastError)

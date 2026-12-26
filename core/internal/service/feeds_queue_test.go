@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -159,13 +160,13 @@ func TestQueuedRefreshMergesSubmissions(t *testing.T) {
 		t.Fatalf("requests = %d; want one fetch per feed", requests.Load())
 	}
 
-	fin := waitForFinishedTask(t, collector, syncTaskKey)
+	fin := waitForFinishedTask(t, collector, SyncTaskKey)
 	if fin.Task.Err != "" || fin.Task.Done != 2 || fin.Task.Total != 2 {
 		t.Fatalf("finished = %+v; want the batch completed without error", fin.Task)
 	}
 }
 
-func TestQueuedRefreshBroadcastsSyncAndTaskEvents(t *testing.T) {
+func TestQueuedRefreshBroadcastsTaskEvents(t *testing.T) {
 	open := func(item string) string {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, feedXML(itemXML(item, item+" 的文章")))
@@ -191,7 +192,7 @@ func TestQueuedRefreshBroadcastsSyncAndTaskEvents(t *testing.T) {
 		t.Fatalf("summary = %+v; want three updated feeds", summary)
 	}
 
-	fin := waitForFinishedTask(t, collector, syncTaskKey)
+	fin := waitForFinishedTask(t, collector, SyncTaskKey)
 	if fin.Task.Err != "" || fin.Task.Done != 3 || fin.Task.Total != 3 {
 		t.Fatalf("task finished = %+v; want 3/3 without error", fin.Task)
 	}
@@ -201,7 +202,7 @@ func TestQueuedRefreshBroadcastsSyncAndTaskEvents(t *testing.T) {
 	taskEventsOf := func(eid appevent.EventID) []appevent.Event {
 		var found []appevent.Event
 		for _, e := range collector.of(eid) {
-			if e.Task != nil && e.Task.Key == syncTaskKey {
+			if e.Task != nil && e.Task.Key == SyncTaskKey {
 				found = append(found, e)
 			}
 		}
@@ -210,7 +211,7 @@ func TestQueuedRefreshBroadcastsSyncAndTaskEvents(t *testing.T) {
 	started := taskEventsOf(appevent.EventTaskStarted)
 	if len(started) != 1 ||
 		started[0].Task.Label != syncTaskLabel || started[0].Task.Total != 3 {
-		t.Fatalf("task started = %+v; want %q at 3", started, syncTaskKey)
+		t.Fatalf("task started = %+v; want %q at 3", started, SyncTaskKey)
 	}
 	var taskDone []int
 	for _, e := range taskEventsOf(appevent.EventTaskProgress) {
@@ -225,31 +226,21 @@ func TestQueuedRefreshBroadcastsSyncAndTaskEvents(t *testing.T) {
 		t.Fatalf("task finished = %+v; want the sync task only", taskFinished)
 	}
 
-	// The sync events keep their original shape: webview consumers must
-	// not notice the queue.
-	syncStarted := eventsOf(t, collector, appevent.EventSyncStarted, 1)
-	if len(syncStarted) != 1 || syncStarted[0].Sync == nil ||
-		syncStarted[0].Sync.Total != 3 || !syncStarted[0].Sync.Active {
-		t.Fatalf("sync started = %+v; want one batch at 3", syncStarted)
-	}
-	var syncDone []int
-	for _, e := range eventsOf(t, collector, appevent.EventSyncProgress, 3) {
-		if e.Sync == nil || e.Sync.Feed == "" || !e.Sync.Active {
-			t.Fatalf("sync progress = %+v; want a per-feed update", e.Sync)
+	// The refresh reports only through the task channel. A retired sync
+	// broadcast would drive a second loading spinner in the status bar.
+	collector.mu.Lock()
+	var retired []appevent.Event
+	for _, e := range collector.events {
+		if strings.HasPrefix(string(e.EID), "sync.") {
+			retired = append(retired, e)
 		}
-		syncDone = append(syncDone, e.Sync.Done)
 	}
-	slices.Sort(syncDone)
-	if !slices.Equal(syncDone, []int{1, 2, 3}) {
-		t.Fatalf("sync progress = %v; want one update per feed", syncDone)
-	}
-	syncFinished := eventsOf(t, collector, appevent.EventSyncFinished, 1)
-	if len(syncFinished) != 1 || syncFinished[0].Sync == nil ||
-		syncFinished[0].Sync.Done != 3 || syncFinished[0].Sync.Total != 3 {
-		t.Fatalf("sync finished = %+v; want the batch completed at 3", syncFinished)
+	collector.mu.Unlock()
+	if len(retired) != 0 {
+		t.Fatalf("the refresh broadcast sync events: %+v", retired)
 	}
 
-	// started, then one update per feed, then finished, on both channels.
+	// started, then one update per feed, then finished.
 	order := func(eid appevent.EventID) []int {
 		var positions []int
 		collector.mu.Lock()
@@ -262,15 +253,11 @@ func TestQueuedRefreshBroadcastsSyncAndTaskEvents(t *testing.T) {
 		return positions
 	}
 	for _, eid := range []appevent.EventID{
-		appevent.EventSyncStarted, appevent.EventSyncProgress, appevent.EventSyncFinished,
 		appevent.EventTaskStarted, appevent.EventTaskProgress, appevent.EventTaskFinished,
 	} {
 		if got := order(eid); !slices.IsSorted(got) {
 			t.Fatalf("%q events out of order: %v", eid, got)
 		}
-	}
-	if order(appevent.EventSyncStarted)[0] >= order(appevent.EventSyncFinished)[0] {
-		t.Fatal("sync.started must precede sync.finished")
 	}
 	if order(appevent.EventTaskStarted)[0] >= order(appevent.EventTaskFinished)[0] {
 		t.Fatal("task.started must precede task.finished")
@@ -346,8 +333,8 @@ func TestQueuedSingleFeedRefreshRunsItsOwnTask(t *testing.T) {
 	for _, e := range started {
 		keys = append(keys, e.Task.Key)
 	}
-	if !slices.Contains(keys, syncTaskKey) || !slices.Contains(keys, feedTaskKey(target.ID)) {
-		t.Fatalf("task keys = %v; want both %q and %q", keys, syncTaskKey, feedTaskKey(target.ID))
+	if !slices.Contains(keys, SyncTaskKey) || !slices.Contains(keys, feedTaskKey(target.ID)) {
+		t.Fatalf("task keys = %v; want both %q and %q", keys, SyncTaskKey, feedTaskKey(target.ID))
 	}
 	fin := waitForFinishedTask(t, collector, feedTaskKey(target.ID))
 	if fin.Task.Err != "" || fin.Task.Done != 1 || fin.Task.Total != 1 {

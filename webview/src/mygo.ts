@@ -30,7 +30,6 @@ export interface Event {
   eid: EventID;
   revision: number;
   occurredAt: string;
-  sync: SyncState | null;
   feeds: FeedsSnapshot | null;
   posts: PostsChanged | null;
   tags: TagsChanged | null;
@@ -50,7 +49,7 @@ export interface Event {
 }
 
 /** EventID identifies how consumers should interpret an Event. */
-export type EventID = "state.snapshot" | "sync.started" | "sync.progress" | "sync.finished" | "feeds.changed" | "posts.changed" | "tags.changed" | "selection.changed" | "post.selected" | "post.updated" | "post.fulltext" | "task.started" | "task.progress" | "task.finished" | "appearance.changed" | "prefs.changed";
+export type EventID = "state.snapshot" | "feeds.changed" | "posts.changed" | "tags.changed" | "selection.changed" | "post.selected" | "post.updated" | "post.fulltext" | "task.started" | "task.progress" | "task.finished" | "appearance.changed" | "prefs.changed";
 
 /** Feed is a subscription and the metadata of its channel. */
 export interface Feed {
@@ -296,16 +295,6 @@ export type SortField = "published" | "fetched";
 
 /** SortOrder determines whether Posts.List returns newest or oldest first. */
 export type SortOrder = "desc" | "asc";
-
-/** SyncState reports how a refresh is going. */
-export interface SyncState {
-  active: boolean;
-  done: number;
-  total: number;
-  feedId: number;
-  feed: string;
-  error?: string;
-}
 
 /** SyncSummary is what a refresh of every feed did. */
 export interface SyncSummary {

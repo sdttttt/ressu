@@ -37,23 +37,11 @@ func (b *StatusBar) View(c *ui.Context) {
 		ui.Themed(c, theme).Height(height).Shrink(0).Children(func() {
 			ui.Row(c).Height(height).Padding(0, spacing).Gap(gap).AlignItems(ui.Center).
 				Role(ui.RoleStatus).Label("应用状态").Children(func() {
-				if snapshot.Sync.Active {
-					ui.Spinner(c).Size(indicator, indicator).Label("正在刷新")
-					ui.Textf(c, "正在刷新 %d/%d", snapshot.Sync.Done, snapshot.Sync.Total).
-						TextColor(theme.TextMuted).FontFeatures("tnum").
-						MinWidth(0).SingleLine()
-					if snapshot.Sync.Feed != "" {
-						ui.Textf(c, "· %s", snapshot.Sync.Feed).
-							TextColor(theme.TextMuted).
-							MinWidth(0).SingleLine()
-					}
-				} else {
-					ui.Textf(c, "%d 订阅源", snapshot.FeedCount).
-						TextColor(theme.TextMuted).FontFeatures("tnum")
-					divider(c, theme, fontScale)
-					ui.Badge(c, fmt.Sprintf("%d 未读", snapshot.Unread)).
-						Background(theme.Surface).TextColor(theme.Text)
-				}
+				ui.Textf(c, "%d 订阅源", snapshot.FeedCount).
+					TextColor(theme.TextMuted).FontFeatures("tnum")
+				divider(c, theme, fontScale)
+				ui.Badge(c, fmt.Sprintf("%d 未读", snapshot.Unread)).
+					Background(theme.Surface).TextColor(theme.Text)
 
 				if snapshot.Task != nil {
 					divider(c, theme, fontScale)
@@ -69,20 +57,13 @@ func (b *StatusBar) View(c *ui.Context) {
 
 				ui.Row(c).Grow(1)
 
-				if snapshot.Sync.Active && snapshot.Sync.Error != "" {
-					ui.Text(c, "刷新失败").TextColor(theme.Danger).
-						Tooltip(snapshot.Sync.Error).SingleLine()
-				}
 				feed := snapshot.CurrentFeed
 				if feed != nil && feed.LastError != "" {
-					if snapshot.Sync.Active || snapshot.Sync.Error != "" {
-						divider(c, theme, fontScale)
-					}
 					ui.Textf(c, "刷新失败:%s", feed.LastError).TextColor(theme.Danger).
 						Tooltip(feed.LastError).MinWidth(0).SingleLine()
 				}
 				if feed != nil && feed.LastFetchedAt != nil {
-					if feed.LastError != "" || snapshot.Sync.Active || snapshot.Sync.Error != "" {
+					if feed.LastError != "" {
 						divider(c, theme, fontScale)
 					}
 					fetched := *feed.LastFetchedAt
