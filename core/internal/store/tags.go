@@ -167,6 +167,27 @@ func removeTagFromPosts(tx *bolt.Tx, tagID int64) error {
 	})
 }
 
+// TagUnreadCounts reports how many unread posts carry each tag, across every
+// feed. A tag no unread post carries is absent from the map. It reads every
+// stored post once, so callers should reuse the result instead of recomputing
+// it per frame.
+func (s *Store) TagUnreadCounts() map[int64]int {
+	skims, err := s.AllPostSkims()
+	if err != nil {
+		return nil
+	}
+	counts := make(map[int64]int)
+	for _, post := range skims {
+		if post.Read {
+			continue
+		}
+		for _, id := range post.TagIDs {
+			counts[id]++
+		}
+	}
+	return counts
+}
+
 // PostSkimsByTag returns the posts of a feed that carry tagID, without their
 // bodies, newest first. A tag that no post of the feed carries yields an
 // empty list.

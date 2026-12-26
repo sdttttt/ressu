@@ -378,6 +378,52 @@ func (a *App) BackfillTags() (int, error) {
 	return a.tags.Backfill()
 }
 
+// ListTags returns every stored tag in creation order.
+func (a *App) ListTags() []store.Tag {
+	return a.tags.List()
+}
+
+// AttachTag adds a tag to one post. Attaching a tag the post already carries
+// keeps the post as it is.
+func (a *App) AttachTag(ref service.PostRef, tagID int64) error {
+	return a.tags.Attach(ref, tagID)
+}
+
+// DetachTag removes a tag from one post. Detaching a tag the post does not
+// carry keeps the post as it is.
+func (a *App) DetachTag(ref service.PostRef, tagID int64) error {
+	return a.tags.Detach(ref, tagID)
+}
+
+// UpdateTagColor replaces the palette color of a tag.
+func (a *App) UpdateTagColor(id int64, color string) error {
+	return a.tags.UpdateColor(id, color)
+}
+
+// ConfirmRemoveTag asks before deleting a tag and detaching it from every
+// post that carries it.
+func (a *App) ConfirmRemoveTag(ctx context.Context, parent WindowHandle, id int64) error {
+	tag, err := a.tags.Tag(id)
+	if err != nil {
+		return err
+	}
+	request := ConfirmationRequest{
+		Title:        "删除标签「" + tag.Name + "」？",
+		Description:  "这个标签会从所有文章上摘除，操作无法撤销。",
+		ConfirmLabel: "删除标签",
+		CancelLabel:  "取消",
+		Destructive:  true,
+	}
+	confirmed, err := a.ui.Confirm(ctx, parent, request)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		return nil
+	}
+	return a.tags.Delete(id)
+}
+
 // CaptureSnapshot captures the visible page for one scroll position.
 func (a *App) CaptureSnapshot(ctx context.Context, request service.SnapshotCaptureRequest) ([]byte, error) {
 	if err := service.ValidateSnapshotCapture(request); err != nil {
@@ -500,6 +546,7 @@ func (a *App) UpdateSettingsDraft(prefs store.Prefs) (store.Prefs, error) {
 	current := a.settings.Get()
 	prefs.PaneSizes = append([]int(nil), current.PaneSizes...)
 	prefs.SidebarCollapsed = current.SidebarCollapsed
+	prefs.SidebarTab = current.SidebarTab
 	return a.UpdatePreferences(prefs)
 }
 
@@ -610,6 +657,20 @@ func (a *App) SetSidebarCollapsed(collapsed bool) {
 	}
 }
 
+// SetSidebarTab stores the native sidebar's selected pane preference.
+func (a *App) SetSidebarTab(tab string) {
+	prefs := a.settings.Get()
+	if prefs.SidebarTab == tab {
+		return
+	}
+	prefs.SidebarTab = tab
+	if _, err := a.UpdatePreferences(prefs); err != nil {
+		slog.Warn("native sidebar tab save failed",
+			"operation", "app.sidebar.setTab", "tab", tab, "error", err)
+		a.Notify("error", "保存侧边栏状态失败")
+	}
+}
+
 // SetSidebarPercent stores the native sidebar's docked width percentage.
 func (a *App) SetSidebarPercent(percent float32) {
 	prefs := a.settings.Get()
@@ -651,6 +712,12 @@ func (a *App) SetListPercent(percent float32) {
 // SelectFeed broadcasts the feed selected by a page.
 func (a *App) SelectFeed(ctx context.Context, feedID int64) {
 	a.status.SelectFeed(ctx, feedID)
+}
+
+// SelectTag broadcasts the tag selected by a native surface; zero selects
+// all posts again.
+func (a *App) SelectTag(tagID int64) {
+	a.status.SelectTag(context.Background(), tagID)
 }
 
 // SelectPost broadcasts the article selected by the native list. The

@@ -246,3 +246,37 @@ func TestHubPublishesTagsChanged(t *testing.T) {
 		t.Errorf("revision = %d, want 1", e.Revision)
 	}
 }
+
+func TestHubRoutesFeedAndTagSelection(t *testing.T) {
+	model := appstatus.New("1.2.3")
+	var emitted []Event
+	hub := NewHub(model, func(e Event) error {
+		emitted = append(emitted, e)
+		return nil
+	})
+
+	hub.TagSelectionChanged(5)
+	if len(emitted) != 1 || emitted[0].EID != EventSelectionChanged {
+		t.Fatalf("tag selection event = %+v", emitted)
+	}
+	if emitted[0].Selection.FeedID != 0 || emitted[0].Selection.TagID != 5 {
+		t.Fatalf("tag selection payload = %+v; want {0 5}", emitted[0].Selection)
+	}
+	if model.Snapshot().CurrentTagID != 5 || model.Snapshot().CurrentFeedID != 0 {
+		t.Fatalf("tag selection = (%d, %d); want (0, 5)",
+			model.Snapshot().CurrentFeedID, model.Snapshot().CurrentTagID)
+	}
+
+	hub.SelectionChanged(1)
+	if model.Snapshot().CurrentFeedID != 1 || model.Snapshot().CurrentTagID != 0 {
+		t.Fatalf("feed selection = (%d, %d); want (1, 0)",
+			model.Snapshot().CurrentFeedID, model.Snapshot().CurrentTagID)
+	}
+
+	hub.PublishSnapshot()
+	snapshot := emitted[len(emitted)-1]
+	if snapshot.EID != EventStateSnapshot || snapshot.Selection == nil ||
+		snapshot.Selection.FeedID != 1 || snapshot.Selection.TagID != 0 {
+		t.Fatalf("snapshot selection = %+v; want {1 0}", snapshot.Selection)
+	}
+}

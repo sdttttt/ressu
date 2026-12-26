@@ -73,11 +73,20 @@ func (h *Hub) PrefsChanged(prefs store.Prefs) {
 	h.Publish(Event{EID: EventPrefsChanged, Prefs: &prefs})
 }
 
-// SelectionChanged broadcasts the feed selected by the page.
+// SelectionChanged broadcasts the feed selected by a reader surface.
 func (h *Hub) SelectionChanged(feedID int64) {
 	h.Publish(Event{
 		EID:       EventSelectionChanged,
 		Selection: &Selection{FeedID: feedID},
+	})
+}
+
+// TagSelectionChanged broadcasts the tag selected by a reader surface.
+// Zero selects all posts again.
+func (h *Hub) TagSelectionChanged(tagID int64) {
+	h.Publish(Event{
+		EID:       EventSelectionChanged,
+		Selection: &Selection{TagID: tagID},
 	})
 }
 
@@ -170,6 +179,8 @@ func (h *Hub) applyLocked(e Event) {
 		h.model.SetSync(*e.Sync)
 	case EventFeedsChanged:
 		h.model.SetFeeds(*e.Feeds)
+	case EventTagsChanged:
+		h.model.SetTags(e.Tags.Tags)
 	case EventAppearanceChanged:
 		h.model.SetAppearance(e.Appearance.Theme, e.Appearance.FontSize, e.Appearance.UIFontFamily)
 	case EventPrefsChanged:
@@ -185,8 +196,15 @@ func (h *Hub) applyLocked(e Event) {
 		h.model.SetListPercent(listPercent)
 		h.model.SetPostSort(e.Prefs.PostSort)
 		h.model.SetReduceMotion(e.Prefs.ReduceMotion)
+		h.model.SetSidebarTab(e.Prefs.SidebarTab)
 	case EventSelectionChanged:
-		h.model.SetCurrentFeed(e.Selection.FeedID)
+		// The setters clear their counterpart: calling both on one event
+		// would have the second wipe the first, so route by the tag half.
+		if e.Selection.TagID != 0 {
+			h.model.SetCurrentTag(e.Selection.TagID)
+		} else {
+			h.model.SetCurrentFeed(e.Selection.FeedID)
+		}
 	case EventPostsChanged:
 		h.model.SetPostsChanged()
 	case EventPostSelected:
@@ -210,6 +228,6 @@ func (h *Hub) snapshotLocked() Event {
 			FontSize:     snapshot.FontSize,
 			UIFontFamily: snapshot.UIFontFamily,
 		},
-		Selection: &Selection{FeedID: snapshot.CurrentFeedID},
+		Selection: &Selection{FeedID: snapshot.CurrentFeedID, TagID: snapshot.CurrentTagID},
 	}
 }

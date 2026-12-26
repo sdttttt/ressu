@@ -23,6 +23,15 @@ type SyncState struct {
 type FeedsSnapshot struct {
 	Feeds  []store.Feed `json:"feeds"`
 	Unread int          `json:"unread"`
+	// TagUnreads carries the unread count of every tag that has one, so
+	// native surfaces can badge tag rows without querying the store.
+	TagUnreads []TagUnread `json:"tagUnreads,omitempty"`
+}
+
+// TagUnread is the unread count of one tag.
+type TagUnread struct {
+	TagID  int64 `json:"tagId"`
+	Unread int   `json:"unread"`
 }
 
 // PostSelection identifies the article selected by any reader surface.
@@ -37,9 +46,14 @@ type Snapshot struct {
 	Feeds            []store.Feed
 	FeedCount        int
 	Unread           int
+	Tags             []store.Tag
+	TagUnreads       map[int64]int
 	CurrentFeedID    int64
 	CurrentFeed      *store.Feed
+	CurrentTagID     int64
+	CurrentTag       *store.Tag
 	SidebarCollapsed bool
+	SidebarTab       string
 	SidebarPercent   float32
 	ListPercent      float32
 	Theme            string
@@ -62,9 +76,13 @@ type Model struct {
 	sync             SyncState
 	feeds            []store.Feed
 	unread           int
-	current          int64
+	tagUnreads       map[int64]int
+	tags             []store.Tag
+	currentFeed      int64
+	currentTag       int64
 	currentPost      PostSelection
 	sidebarCollapsed bool
+	sidebarTab       string
 	sidebarPercent   float32
 	listPercent      float32
 	postsVersion     uint64
@@ -84,11 +102,12 @@ type Model struct {
 // New creates a status model showing the application version.
 func New(version string) *Model {
 	return &Model{
-		theme:    store.ThemeSystem,
-		font:     store.FontSizeMedium,
-		postSort: store.PostSortPublished,
-		version:  version,
-		now:      time.Now,
+		theme:      store.ThemeSystem,
+		font:       store.FontSizeMedium,
+		postSort:   store.PostSortPublished,
+		sidebarTab: store.SidebarTabFeeds,
+		version:    version,
+		now:        time.Now,
 	}
 }
 
@@ -115,6 +134,7 @@ func (m *Model) SetFeeds(snapshot FeedsSnapshot) {
 	m.mu.Lock()
 	m.feeds = slices.Clone(snapshot.Feeds)
 	m.unread = snapshot.Unread
+	m.tagUnreads = tagUnreadMap(snapshot.TagUnreads)
 	changed := m.changed
 	m.mu.Unlock()
 	if changed != nil {
@@ -122,11 +142,80 @@ func (m *Model) SetFeeds(snapshot FeedsSnapshot) {
 	}
 }
 
-// SetCurrentFeed tells the status bar which feed the page selected.
+// SetSidebarTab mirrors the pane the native sidebar shows. Values other than
+// the tags keyword mean the subscription list.
+func (m *Model) SetSidebarTab(tab string) {
+	if tab != store.SidebarTabTags {
+		tab = store.SidebarTabFeeds
+	}
+	m.mu.Lock()
+	changed := m.sidebarTab != tab
+	m.sidebarTab = tab
+	callback := m.changed
+	m.mu.Unlock()
+	if changed && callback != nil {
+		callback()
+	}
+}
+
+// tagUnreadMap flattens the snapshot's unread list into the per-tag map the
+// surfaces read. Updates replace the model's map wholesale instead of
+// mutating it, so a snapshot holding an older map stays consistent.
+func tagUnreadMap(unreads []TagUnread) map[int64]int {
+	if len(unreads) == 0 {
+		return nil
+	}
+	counts := make(map[int64]int, len(unreads))
+	for _, unread := range unreads {
+		counts[unread.TagID] = unread.Unread
+	}
+	return counts
+}
+
+// SetTags mirrors the tag registry. A current selection naming a tag that
+// is gone falls back to all posts, so no surface keeps a dangling view.
+func (m *Model) SetTags(tags []store.Tag) {
+	m.mu.Lock()
+	m.tags = slices.Clone(tags)
+	changed := false
+	if m.currentTag != 0 && slices.IndexFunc(m.tags, func(t store.Tag) bool {
+		return t.ID == m.currentTag
+	}) < 0 {
+		m.currentTag = 0
+		changed = true
+	}
+	callback := m.changed
+	m.mu.Unlock()
+	if changed && callback != nil {
+		callback()
+	}
+}
+
+// SetCurrentFeed tells the status bar which feed the reader selected. It
+// clears a tag selection: the feed and tag views are mutually exclusive.
 func (m *Model) SetCurrentFeed(feedID int64) {
 	m.mu.Lock()
-	changed := m.current != feedID
-	m.current = feedID
+	changed := m.currentFeed != feedID || m.currentTag != 0
+	m.currentFeed = feedID
+	m.currentTag = 0
+	if changed {
+		m.currentPost = PostSelection{}
+		m.selectedPost = store.PostSummary{}
+	}
+	callback := m.changed
+	m.mu.Unlock()
+	if changed && callback != nil {
+		callback()
+	}
+}
+
+// SetCurrentTag tells the status bar which tag the reader selected. It
+// clears a feed selection: the feed and tag views are mutually exclusive.
+func (m *Model) SetCurrentTag(tagID int64) {
+	m.mu.Lock()
+	changed := m.currentTag != tagID || m.currentFeed != 0
+	m.currentTag = tagID
+	m.currentFeed = 0
 	if changed {
 		m.currentPost = PostSelection{}
 		m.selectedPost = store.PostSummary{}
@@ -270,14 +359,20 @@ func (m *Model) SetPostUpdated(post store.PostSummary) {
 func (m *Model) Snapshot() Snapshot {
 	m.mu.RLock()
 	feeds := slices.Clone(m.feeds)
-	current := m.current
+	tags := slices.Clone(m.tags)
+	currentFeed := m.currentFeed
+	currentTag := m.currentTag
 	snapshot := Snapshot{
 		Sync:             m.sync,
 		Feeds:            feeds,
 		FeedCount:        len(feeds),
 		Unread:           m.unread,
-		CurrentFeedID:    current,
+		Tags:             tags,
+		TagUnreads:       m.tagUnreads,
+		CurrentFeedID:    currentFeed,
+		CurrentTagID:     currentTag,
 		SidebarCollapsed: m.sidebarCollapsed,
+		SidebarTab:       m.sidebarTab,
 		SidebarPercent:   m.sidebarPercent,
 		ListPercent:      m.listPercent,
 		Theme:            m.theme,
@@ -295,12 +390,20 @@ func (m *Model) Snapshot() Snapshot {
 	}
 	m.mu.RUnlock()
 
-	if current != 0 {
+	if currentFeed != 0 {
 		index := slices.IndexFunc(feeds, func(feed store.Feed) bool {
-			return feed.ID == current
+			return feed.ID == currentFeed
 		})
 		if index >= 0 {
 			snapshot.CurrentFeed = &feeds[index]
+		}
+	}
+	if currentTag != 0 {
+		index := slices.IndexFunc(tags, func(tag store.Tag) bool {
+			return tag.ID == currentTag
+		})
+		if index >= 0 {
+			snapshot.CurrentTag = &tags[index]
 		}
 	}
 	return snapshot

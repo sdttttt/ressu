@@ -25,6 +25,12 @@ func (s *Status) SelectFeed(_ context.Context, feedID int64) {
 	s.hub.SelectionChanged(feedID)
 }
 
+// SelectTag records the tag the native sidebar selected; zero selects all
+// posts again.
+func (s *Status) SelectTag(_ context.Context, tagID int64) {
+	s.hub.TagSelectionChanged(tagID)
+}
+
 // SelectPost records the article a reader selected. The direction tells
 // surfaces how the new post relates to the previous selection in the list:
 // 1 later, -1 earlier, 0 unknown.

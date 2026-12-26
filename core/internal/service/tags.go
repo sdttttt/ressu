@@ -42,6 +42,16 @@ func (t *Tags) List() []store.Tag {
 	return t.store.Tags()
 }
 
+// Tag returns the stored tag with the id.
+func (t *Tags) Tag(id int64) (store.Tag, error) {
+	for _, tag := range t.store.Tags() {
+		if tag.ID == id {
+			return tag, nil
+		}
+	}
+	return store.Tag{}, store.ErrNotFound
+}
+
 // Create stores a new tag and returns it with its ID. The name must be
 // unique; CreateAndAttach is the only caller that reuses one. An empty color
 // picks a palette color from the name. The keywords are fixed once the tag
@@ -105,6 +115,11 @@ func (t *Tags) Delete(id int64) error {
 		return err
 	}
 	t.broadcastTags()
+	if t.hub != nil {
+		// Every post that carried the tag lost it, so the unread counts and
+		// the tagged lists follow through the feed snapshot.
+		t.hub.FeedsChanged(feedsSnapshot(t.store))
+	}
 	return nil
 }
 
@@ -245,11 +260,16 @@ func (t *Tags) broadcastTags() {
 	}
 }
 
-// broadcastPost publishes one post whose tags or flags changed.
+// broadcastPost publishes one post whose tags or flags changed. The tagged
+// lists and the per-tag unread counts follow the change, so the posts
+// version and the feed snapshot refresh alongside the post itself.
 func (t *Tags) broadcastPost(post store.Post) {
-	if t.hub != nil {
-		t.hub.PostUpdated(post.ToSummary())
+	if t.hub == nil {
+		return
 	}
+	t.hub.PostUpdated(post.ToSummary())
+	t.hub.PostsChanged(appevent.PostsChanged{FeedID: post.FeedID})
+	t.hub.FeedsChanged(feedsSnapshot(t.store))
 }
 
 // tagFeed matches every stored post of a feed against the tag keywords and

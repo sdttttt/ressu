@@ -30,7 +30,7 @@ const (
 	EventPostsChanged EventID = "posts.changed"
 	// EventTagsChanged carries the complete tag registry.
 	EventTagsChanged EventID = "tags.changed"
-	// EventSelectionChanged carries the selected feed.
+	// EventSelectionChanged carries the selected feed or tag.
 	EventSelectionChanged EventID = "selection.changed"
 	// EventPostSelected carries the selected article.
 	EventPostSelected EventID = "post.selected"
@@ -67,9 +67,12 @@ type Appearance struct {
 	UIFontFamily string `json:"uiFontFamily"`
 }
 
-// Selection is the feed selected by the page. Zero selects all feeds.
+// Selection is the view the reader selected: one feed or one tag. The two
+// are mutually exclusive: a non-zero TagID selects the tag's posts and
+// FeedID must then be zero, and both being zero selects all posts.
 type Selection struct {
 	FeedID int64 `json:"feedId"`
+	TagID  int64 `json:"tagId"`
 }
 
 // PostSelection is the article selected by the page.

@@ -14,6 +14,7 @@ import (
 	"github.com/sdttttt/ressu/core/internal/icon"
 	"github.com/sdttttt/ressu/core/internal/logging"
 	"github.com/sdttttt/ressu/core/internal/rss"
+	appstatus "github.com/sdttttt/ressu/core/internal/status"
 	"github.com/sdttttt/ressu/core/internal/store"
 )
 
@@ -102,9 +103,30 @@ func (f *Feeds) autoTagFeed(feedID int64) {
 	}
 }
 
-// feedsSnapshot combines the subscriptions and their total unread count.
+// feedsSnapshot combines the subscriptions and their total unread count with
+// the per-tag unread counts the native surfaces badge with.
 func feedsSnapshot(st *store.Store) FeedsSnapshot {
-	return FeedsSnapshot{Feeds: st.Feeds(), Unread: st.Unread()}
+	return FeedsSnapshot{
+		Feeds:      st.Feeds(),
+		Unread:     st.Unread(),
+		TagUnreads: tagUnreads(st),
+	}
+}
+
+// tagUnreads flattens the store's per-tag unread counts into the snapshot's
+// list form, in creation order, skipping the tags nothing unread carries.
+func tagUnreads(st *store.Store) []appstatus.TagUnread {
+	counts := st.TagUnreadCounts()
+	if len(counts) == 0 {
+		return nil
+	}
+	out := make([]appstatus.TagUnread, 0, len(counts))
+	for _, tag := range st.Tags() {
+		if unread, ok := counts[tag.ID]; ok {
+			out = append(out, appstatus.TagUnread{TagID: tag.ID, Unread: unread})
+		}
+	}
+	return out
 }
 
 // Icon returns the local icon of a feed, fetching it when the cache is absent,

@@ -29,6 +29,8 @@ type (
 	Icon = store.Icon
 	// Tag is one stored tag with its keywords.
 	Tag = store.Tag
+	// TagRef is a tag as a post summary shows it.
+	TagRef = store.TagRef
 )
 
 // Store preference and theme constants.
@@ -63,6 +65,9 @@ const (
 
 	MinPostsPerFeed = store.MinPostsPerFeed
 	MaxPostsPerFeed = store.MaxPostsPerFeed
+
+	SidebarTabFeeds = store.SidebarTabFeeds
+	SidebarTabTags  = store.SidebarTabTags
 )
 
 var (

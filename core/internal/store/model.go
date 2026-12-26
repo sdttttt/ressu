@@ -200,6 +200,15 @@ const (
 	PostSortFetched = "fetched"
 )
 
+// Values of Prefs.SidebarTab, the pane the native sidebar shows.
+const (
+	// SidebarTabFeeds shows the subscription list, the default.
+	SidebarTabFeeds = "feeds"
+
+	// SidebarTabTags shows the tag list.
+	SidebarTabTags = "tags"
+)
+
 // Values of Prefs.RemoteResources.
 const (
 	ResourceAccessGoProxy = "goProxy"
@@ -293,6 +302,7 @@ type Prefs struct {
 	ImageCacheLimit   int     `json:"imageCacheLimit"` // maximum image cache size, in MB
 	PaneSizes         []int   `json:"paneSizes"`       // widths of the sidebar and the list, in percent
 	SidebarCollapsed  bool    `json:"sidebarCollapsed"`
+	SidebarTab        string  `json:"sidebarTab"`   // pane the native sidebar shows: feeds or tags
 	ReduceMotion      bool    `json:"reduceMotion"` // cut article swaps and native slides short
 	UIFontFamily      string  `json:"uiFontFamily"` // preset keyword or custom CSS font-family; system is the default stack
 	ArticleFontFamily string  `json:"articleFontFamily"`
@@ -315,6 +325,7 @@ func DefaultPrefs() Prefs {
 		ImageCacheLimit:   DefaultImageCacheLimit,
 		PaneSizes:         []int{18, 30},
 		SidebarCollapsed:  false,
+		SidebarTab:        SidebarTabFeeds,
 		ReduceMotion:      false,
 		UIFontFamily:      FontFamilySystem,
 		ArticleFontFamily: FontFamilySystem,
@@ -353,6 +364,9 @@ func (p *Prefs) Normalize() {
 	if len(p.PaneSizes) != 2 || p.PaneSizes[0] < 5 || p.PaneSizes[0] > 90 ||
 		p.PaneSizes[1] < 5 || p.PaneSizes[1] > 90 {
 		p.PaneSizes = []int{18, 30}
+	}
+	if p.SidebarTab != SidebarTabTags {
+		p.SidebarTab = SidebarTabFeeds
 	}
 	p.UIFontFamily = normalizeFontFamily(p.UIFontFamily)
 	p.ArticleFontFamily = normalizeFontFamily(p.ArticleFontFamily)
