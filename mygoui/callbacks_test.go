@@ -56,7 +56,7 @@ func TestSidebarCallbacksPersistLayout(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	actions := app.New(nil, nil, app.NewSettings(st), nil, nil, callbackFakeUI{})
+	actions := app.New(nil, nil, nil, app.NewSettings(st), nil, nil, callbackFakeUI{})
 	callbacks := SidebarCallbacks(actions)
 
 	callbacks.SetCollapsed(true)

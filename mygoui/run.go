@@ -95,6 +95,7 @@ func Run() {
 	feeds := appcore.NewFeedsWithHub(st, hub)
 	hub.FeedsChanged(feeds.List())
 	posts := appcore.NewPostsWithMediaAndHub(st, articleMedia, hub)
+	tags := appcore.NewTagsWithHub(st, hub)
 	settings := appcore.NewSettingsWithMedia(st, articleMedia)
 	pageReady := make(chan struct{}, 1)
 	status := appcore.NewStatus(hub, func() {
@@ -116,7 +117,15 @@ func Run() {
 		return guitheme.Appearance{Theme: prefs.Theme, FontSize: prefs.FontSize, FontFamily: prefs.UIFontFamily}
 	})
 	nativeUI := NewNativeUI(notifications, confirmations)
-	actions := appcore.New(feeds, posts, settings, status, hub, nativeUI)
+	actions := appcore.New(feeds, posts, tags, settings, status, hub, nativeUI)
+	// Backfill the tag keywords once, additively, without holding startup:
+	// every run finds nothing new unless tags changed.
+	go func() {
+		if _, err := tags.Backfill(); err != nil {
+			slog.Warn("tag backfill on start failed",
+				"operation", "app.startTagBackfill", "error", err)
+		}
+	}()
 	sidebar := appsidebar.New(statusModel, SidebarCallbacks(actions))
 	postList := apppostlist.New(statusModel, PostListCallbacks(actions))
 	postHeader := apppostheader.New(statusModel, PostHeaderCallbacks(actions))
@@ -265,8 +274,14 @@ func openWindow(
 		return nil, fmt.Errorf("create reader page: %w", err)
 	}
 	view.SetPage(page)
+	attachTagContextMenu(page, win, statusModel, actions)
 	win.Invalidate()
-	newPageLifecycle(win, view)
+	newPageLifecycle(win, view, func(page *mygo.WebView) {
+		// The page drops and recreates itself on minimize and restore, and
+		// a context-menu listener dies with its page, so the recreated one
+		// needs the hook again.
+		attachTagContextMenu(page, win, statusModel, actions)
+	})
 
 	timer := time.AfterFunc(5*time.Second, show)
 	go func() {

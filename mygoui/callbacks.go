@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/sdttttt/ressu/core/app"
+	appaddtag "github.com/sdttttt/ressu/mygoui/addtag"
 	apppostheader "github.com/sdttttt/ressu/mygoui/postheader"
 	apppostlist "github.com/sdttttt/ressu/mygoui/postlist"
 	appsidebar "github.com/sdttttt/ressu/mygoui/sidebar"
@@ -76,6 +77,15 @@ func PostHeaderCallbacks(a *app.App) apppostheader.Callbacks {
 			a.RequestSnapshot(app.NewWindowHandle(parent))
 		},
 		Notify: a.Notify,
+	}
+}
+
+// TagCallbacks wires the native tag creation window to application actions.
+func TagCallbacks(a *app.App) appaddtag.Callbacks {
+	return appaddtag.Callbacks{
+		Appearance:      a.Preferences,
+		Create:          a.CreateTag,
+		CreateAndAttach: a.CreateAndAttachTag,
 	}
 }
 

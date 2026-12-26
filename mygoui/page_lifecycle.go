@@ -37,8 +37,9 @@ const (
 )
 
 // newPageLifecycle wires the reader page's suspension to the main window's
-// minimize and restore signals.
-func newPageLifecycle(win *mygo.Window, view *AppView) *pageLifecycle {
+// minimize and restore signals. attach runs for every page the lifecycle
+// creates, so page-scoped hooks such as the context menu survive a resume.
+func newPageLifecycle(win *mygo.Window, view *AppView, attach func(page *mygo.WebView)) *pageLifecycle {
 	l := &pageLifecycle{
 		delay:     pageSuspendDelay,
 		runOnMain: mygo.RunOnMain,
@@ -67,6 +68,9 @@ func newPageLifecycle(win *mygo.Window, view *AppView) *pageLifecycle {
 				return
 			}
 			view.SetPage(page)
+			if attach != nil {
+				attach(page)
+			}
 			win.Invalidate()
 		},
 	}
