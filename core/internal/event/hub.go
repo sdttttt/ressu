@@ -54,6 +54,11 @@ func (h *Hub) PostsChanged(change PostsChanged) {
 	h.Publish(Event{EID: EventPostsChanged, Posts: &change})
 }
 
+// TagsChanged broadcasts the complete tag registry.
+func (h *Hub) TagsChanged(tags []store.Tag) {
+	h.Publish(Event{EID: EventTagsChanged, Tags: &TagsChanged{Tags: tags}})
+}
+
 // AppearanceChanged broadcasts the current theme, interface font size and
 // interface font family.
 func (h *Hub) AppearanceChanged(theme, fontSize, uiFontFamily string) {

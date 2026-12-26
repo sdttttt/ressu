@@ -131,14 +131,16 @@ const (
 	SearchScopeFulltext SearchScope = "fulltext"
 )
 
-// PostQuery selects a page of posts. FeedID zero selects all feeds. Search
-// matches titles only unless SearchScope asks for the full text. An unknown
-// SortOrder selects the default newest-first order, and an unknown SortField
-// selects publication time.
+// PostQuery selects a page of posts. FeedID zero selects all feeds, and
+// TagID zero selects posts regardless of their tags. Search matches titles
+// only unless SearchScope asks for the full text. An unknown SortOrder
+// selects the default newest-first order, and an unknown SortField selects
+// publication time.
 type PostQuery struct {
 	FeedID      int64       `json:"feedId"`
 	UnreadOnly  bool        `json:"unreadOnly"`
 	StarredOnly bool        `json:"starredOnly"`
+	TagID       int64       `json:"tagId"` // 0 lists the posts of every tag
 	Search      string      `json:"search"`
 	SearchScope SearchScope `json:"searchScope"`
 	Offset      int         `json:"offset"`
@@ -160,9 +162,14 @@ type PostPage struct {
 func (p *Posts) List(query PostQuery) (PostPage, error) {
 	var posts []store.PostSkim
 	var err error
-	if query.FeedID == AggregateFeedID {
+	switch {
+	case query.TagID != 0 && query.FeedID == AggregateFeedID:
+		posts, err = p.store.AllPostSkimsByTag(query.TagID)
+	case query.TagID != 0:
+		posts, err = p.store.PostSkimsByTag(query.FeedID, query.TagID)
+	case query.FeedID == AggregateFeedID:
 		posts, err = p.store.AllPostSkims()
-	} else {
+	default:
 		posts, err = p.store.PostSkims(query.FeedID)
 	}
 	if err != nil {

@@ -28,6 +28,8 @@ const (
 	EventFeedsChanged EventID = "feeds.changed"
 	// EventPostsChanged says which feed's posts changed.
 	EventPostsChanged EventID = "posts.changed"
+	// EventTagsChanged carries the complete tag registry.
+	EventTagsChanged EventID = "tags.changed"
 	// EventSelectionChanged carries the selected feed.
 	EventSelectionChanged EventID = "selection.changed"
 	// EventPostSelected carries the selected article.
@@ -50,6 +52,11 @@ const (
 type PostsChanged struct {
 	FeedID int64 `json:"feedId"`
 	New    int   `json:"new"`
+}
+
+// TagsChanged carries the complete tag registry, in creation order.
+type TagsChanged struct {
+	Tags []store.Tag `json:"tags"`
 }
 
 // Appearance is the reader's theme, interface font size and interface
@@ -85,6 +92,7 @@ type Event struct {
 	Sync          *appstatus.SyncState     `json:"sync"`
 	Feeds         *appstatus.FeedsSnapshot `json:"feeds"`
 	Posts         *PostsChanged            `json:"posts"`
+	Tags          *TagsChanged             `json:"tags"`
 	Appearance    *Appearance              `json:"appearance"`
 	Prefs         *store.Prefs             `json:"prefs"`
 	Selection     *Selection               `json:"selection"`
@@ -115,6 +123,10 @@ func (e Event) Validate() error {
 	case EventPostsChanged:
 		if e.Posts == nil {
 			return fmt.Errorf("event %q is missing post changes", e.EID)
+		}
+	case EventTagsChanged:
+		if e.Tags == nil {
+			return fmt.Errorf("event %q is missing tags", e.EID)
 		}
 	case EventAppearanceChanged:
 		if e.Appearance == nil {

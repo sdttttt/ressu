@@ -91,6 +91,17 @@ func (f *Feeds) broadcastFeeds() {
 	}
 }
 
+// autoTagFeed matches the stored posts of a feed against the tag keywords
+// and appends the hits to their tags. A failure is logged and skipped: the
+// tags are additive data the next refresh or backfill catches up on, so a
+// failed match never fails the merge itself.
+func (f *Feeds) autoTagFeed(feedID int64) {
+	if _, err := tagFeed(f.store, f.store.Tags(), feedID); err != nil {
+		slog.Warn("feed auto-tag failed",
+			"operation", "feeds.autoTag", "feedId", feedID, "error", err)
+	}
+}
+
 // feedsSnapshot combines the subscriptions and their total unread count.
 func feedsSnapshot(st *store.Store) FeedsSnapshot {
 	return FeedsSnapshot{Feeds: st.Feeds(), Unread: st.Unread()}
@@ -272,6 +283,7 @@ func (f *Feeds) Add(ctx context.Context, title, feedURL, remoteResources string,
 			"operation", "feeds.add", "feedId", feed.ID, "error", err)
 		return store.Feed{}, err
 	}
+	f.autoTagFeed(feed.ID)
 
 	f.broadcastFeeds()
 	f.hub.PostsChanged(appevent.PostsChanged{FeedID: feed.ID, New: added})
@@ -325,6 +337,7 @@ func (f *Feeds) Update(ctx context.Context, id int64, title, feedURL, remoteReso
 				"operation", "feeds.update", "feedId", feed.ID, "error", err)
 			return store.Feed{}, err
 		}
+		f.autoTagFeed(feed.ID)
 	}
 	feed.CustomTitle = title != ""
 	if feed.CustomTitle {
@@ -526,6 +539,7 @@ func (f *Feeds) refreshOne(ctx context.Context, id int64) (int, error) {
 			"operation", "feeds.refresh", "feedId", feed.ID, "error", err)
 		return 0, err
 	}
+	f.autoTagFeed(id)
 
 	// MergePosts refreshed the unread count, so read the feed again.
 	feed, err = f.store.Feed(id)

@@ -30,6 +30,7 @@ func TestEventValidate(t *testing.T) {
 		{"sync finished", Event{EID: EventSyncFinished, Sync: syncState}, true},
 		{"feeds", Event{EID: EventFeedsChanged, Feeds: feeds}, true},
 		{"posts", Event{EID: EventPostsChanged, Posts: posts}, true},
+		{"tags", Event{EID: EventTagsChanged, Tags: &TagsChanged{Tags: []store.Tag{{ID: 1, Name: "Go"}}}}, true},
 		{"appearance", Event{EID: EventAppearanceChanged, Appearance: appearance}, true},
 		{"prefs", Event{EID: EventPrefsChanged, Prefs: prefs}, true},
 		{"selection", Event{EID: EventSelectionChanged, Selection: selection}, true},
@@ -39,6 +40,7 @@ func TestEventValidate(t *testing.T) {
 		{"missing sync", Event{EID: EventSyncStarted}, false},
 		{"missing feeds", Event{EID: EventFeedsChanged}, false},
 		{"missing posts", Event{EID: EventPostsChanged}, false},
+		{"missing tags", Event{EID: EventTagsChanged}, false},
 		{"missing appearance", Event{EID: EventAppearanceChanged}, false},
 		{"missing prefs", Event{EID: EventPrefsChanged}, false},
 		{"missing selection", Event{EID: EventSelectionChanged}, false},
@@ -153,8 +155,8 @@ func TestHubUpdatesModelAndStampsEvents(t *testing.T) {
 	if snapshot.Selection.FeedID != 1 {
 		t.Errorf("snapshot selection = %+v", snapshot.Selection)
 	}
-	if snapshot.Posts != nil || snapshot.Prefs != nil || snapshot.PostSelection != nil ||
-		snapshot.Post != nil {
+	if snapshot.Posts != nil || snapshot.Tags != nil || snapshot.Prefs != nil ||
+		snapshot.PostSelection != nil || snapshot.Post != nil {
 		t.Errorf("snapshot carried transient state: %+v", snapshot)
 	}
 
@@ -219,5 +221,28 @@ func TestHubRejectsInvalidEvent(t *testing.T) {
 	}
 	if snapshot := model.Snapshot(); snapshot.FeedCount != 0 {
 		t.Errorf("invalid event changed the model: %+v", snapshot)
+	}
+}
+
+func TestHubPublishesTagsChanged(t *testing.T) {
+	var emitted []Event
+	hub := NewHub(nil, func(e Event) error {
+		emitted = append(emitted, e)
+		return nil
+	})
+
+	tags := []store.Tag{{ID: 1, Name: "Go", Color: "blue", Keywords: []string{"golang"}}}
+	hub.TagsChanged(tags)
+
+	if len(emitted) != 1 {
+		t.Fatalf("emitted = %d events", len(emitted))
+	}
+	e := emitted[0]
+	if e.EID != EventTagsChanged || e.Tags == nil ||
+		len(e.Tags.Tags) != 1 || e.Tags.Tags[0].Name != "Go" {
+		t.Fatalf("tags changed event = %+v", e)
+	}
+	if e.Revision != 1 {
+		t.Errorf("revision = %d, want 1", e.Revision)
 	}
 }
