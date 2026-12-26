@@ -222,20 +222,20 @@ func (q *Queue) run(t Task) {
 	q.mu.Lock()
 	delete(q.pending, t.Key)
 	if q.cancelled[t.Key] {
-		// Cancel already removed the task and broadcast its finish.
+		// Cancel already removed the task, broadcast its finish, and closed
+		// its done channel; closing it again would panic.
 		delete(q.cancelled, t.Key)
 		q.mu.Unlock()
 		cancel()
-		signalDone(t)
 		return
 	}
 	select {
 	case <-q.done:
-		// Close landed between the dequeue and this check: drop the task
-		// instead of running it on a context nobody will cancel.
+		// Close landed between the dequeue and this check: Close already
+		// closed the done channel of every pending task, so drop the task
+		// without closing it again.
 		q.mu.Unlock()
 		cancel()
-		signalDone(t)
 		return
 	default:
 	}
