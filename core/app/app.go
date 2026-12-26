@@ -722,8 +722,11 @@ func (a *App) SelectTag(tagID int64) {
 
 // SelectPost broadcasts the article selected by the native list. The
 // direction tells surfaces how the new post relates to the previous
-// selection in the list: 1 later, -1 earlier, 0 unknown.
+// selection in the list: 1 later, -1 earlier, 0 unknown. Selecting another
+// article stops the full-text extraction of the one the reader left, so
+// the exclusive extraction slot follows the reading.
 func (a *App) SelectPost(post store.PostSummary, direction int) {
+	a.posts.CancelExtractExcept(post.FeedID, post.GUID)
 	a.status.SelectPost(context.Background(), post, direction)
 }
 

@@ -26,12 +26,24 @@ const cancelText = "cancelled"
 // addresses the task by it. Label is the display name carried by task
 // events, and Total is the progress ceiling, zero meaning indeterminate.
 // Run does the work: it reports progress through the callback it receives
-// and returns context.Canceled when it observed the cancellation.
+// and returns context.Canceled when it observed the cancellation. Done is
+// an optional channel closed once the task leaves the queue for any
+// reason, so a submitter waiting outside the queue is released even when
+// the task is cancelled or dropped before it ever ran; nil skips the
+// signal.
 type Task struct {
 	Key   string
 	Label string
 	Total int
 	Run   func(ctx context.Context, progress func(done int)) error
+	Done  chan struct{}
+}
+
+// signalDone closes the done channel of a task that carries one.
+func signalDone(t Task) {
+	if t.Done != nil {
+		close(t.Done)
+	}
 }
 
 // Queue runs submitted tasks one at a time on a single consumer goroutine.
@@ -107,6 +119,7 @@ func (q *Queue) Cancel(key string) bool {
 		delete(q.pending, key)
 		q.cancelled[key] = true
 		q.mu.Unlock()
+		signalDone(t)
 		q.hub.TaskFinished(appevent.TaskState{
 			Key:   key,
 			Label: t.Label,
@@ -134,6 +147,9 @@ func (q *Queue) Close() {
 		// task first and sees the cancellation, or finds the queue closed
 		// and drops the task instead of starting it.
 		close(q.done)
+		for _, t := range q.pending {
+			signalDone(t)
+		}
 		q.mu.Unlock()
 		q.wg.Wait()
 	})
@@ -210,6 +226,7 @@ func (q *Queue) run(t Task) {
 		delete(q.cancelled, t.Key)
 		q.mu.Unlock()
 		cancel()
+		signalDone(t)
 		return
 	}
 	select {
@@ -218,6 +235,7 @@ func (q *Queue) run(t Task) {
 		// instead of running it on a context nobody will cancel.
 		q.mu.Unlock()
 		cancel()
+		signalDone(t)
 		return
 	default:
 	}
@@ -266,5 +284,8 @@ func (q *Queue) run(t Task) {
 	}
 	q.mu.Unlock()
 	cancel()
+	// The Run body has returned, so results written before it are visible
+	// to anyone the Done signal releases.
+	signalDone(t)
 	q.hub.TaskFinished(state)
 }

@@ -1,6 +1,8 @@
 package postheader
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -135,5 +137,56 @@ func TestHeaderExtractFullText(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("clicking the extract-full-text action did not extract the article")
+	}
+}
+
+// TestHeaderExtractFullTextToleratesCancellation keeps the toast for real
+// failures only: a cancelled run means the reader moved to another article
+// and the queue stopped it, which is not a failure to report.
+func TestHeaderExtractFullTextToleratesCancellation(t *testing.T) {
+	model := app.NewStatusModel("")
+	model.SetAppearance(app.ThemeSystem, app.FontSizeSmall, "")
+	model.SetCurrentPost(
+		app.PostSelection{FeedID: 1, GUID: "first"},
+		app.PostSummary{
+			FeedID:      1,
+			GUID:        "first",
+			Title:       "First article",
+			URL:         "https://example.com/first",
+			PublishedAt: time.Date(2026, time.November, 9, 12, 0, 0, 0, time.UTC),
+		},
+	)
+	notified := make(chan string, 1)
+	header := New(model, Callbacks{
+		ExtractFullText: func(int64, string) error {
+			return context.Canceled
+		},
+		Notify: func(_ string, message string) {
+			notified <- message
+		},
+	})
+
+	tester := ui.NewTester(header.View, 680, 120)
+	tester.Frame()
+	if err := tester.Click("提取全文"); err != nil {
+		t.Fatalf("click extract-full-text action: %v", err)
+	}
+	select {
+	case message := <-notified:
+		t.Fatalf("a cancelled extraction notified %q", message)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// A real failure still toasts.
+	header.callbacks.ExtractFullText = func(int64, string) error {
+		return errors.New("boom")
+	}
+	if err := tester.Click("提取全文"); err != nil {
+		t.Fatalf("click extract-full-text action: %v", err)
+	}
+	select {
+	case <-notified:
+	case <-time.After(time.Second):
+		t.Fatal("a failed extraction never notified")
 	}
 }

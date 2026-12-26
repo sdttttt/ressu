@@ -8,12 +8,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	appevent "github.com/sdttttt/ressu/core/internal/event"
 	"github.com/sdttttt/ressu/core/internal/service"
 	appstatus "github.com/sdttttt/ressu/core/internal/status"
 	"github.com/sdttttt/ressu/core/internal/store"
+	"github.com/sdttttt/ressu/core/internal/task"
 )
 
 type fakeUI struct {
@@ -641,5 +645,86 @@ func TestOpenLinkStripsTrackingParams(t *testing.T) {
 	}
 	if ui.externalLink != tracked {
 		t.Errorf("disabled stripping changed the link: %q", ui.externalLink)
+	}
+}
+
+// TestSelectPostCancelsTheExtractionItLeaves pins the reading-follows-
+// selection rule: selecting another article stops the exclusive full-text
+// extraction of the one the reader walked away from, and the waiting caller
+// learns about it through the context instead of a failure.
+func TestSelectPostCancelsTheExtractionItLeaves(t *testing.T) {
+	var hold atomic.Bool
+	releaseCh := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+	defer release()
+	requests := &atomic.Int32{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		if hold.Load() {
+			<-releaseCh
+		}
+		_, _ = w.Write([]byte(`<html><body><article><p>The full readable body of the ` +
+			`article keeps going with plenty of text for the extractor to prefer ` +
+			`this node.</p></article></body></html>`))
+	}))
+	t.Cleanup(server.Close)
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := st.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	feed, err := st.AddFeed(store.Feed{URL: "https://example.com/feed", Title: "源"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MergePosts(feed.ID, []store.Post{{
+		GUID:        "a",
+		Title:       "第一篇",
+		URL:         server.URL,
+		PublishedAt: time.Date(2024, 10, 1, 12, 0, 0, 0, time.UTC),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	model := appstatus.New("")
+	hub := appevent.NewHub(model, nil)
+	queue := task.NewQueue(hub)
+	actions := New(
+		service.NewFeedsWithHub(st, hub, queue),
+		service.NewPostsWithMediaAndHub(st, nil, hub, queue),
+		nil,
+		service.NewSettings(st),
+		service.NewStatus(hub, nil),
+		hub,
+		&fakeUI{},
+	)
+	queue.Run()
+	t.Cleanup(queue.Close)
+
+	hold.Store(true)
+	errc := make(chan error, 1)
+	go func() {
+		errc <- actions.ExtractPostFullText(context.Background(), feed.ID, "a")
+	}()
+	deadline := time.After(5 * time.Second)
+	for requests.Load() == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("the extraction never reached the article server")
+		case <-time.After(time.Millisecond):
+		}
+	}
+
+	// The native list selects another article: the extraction the reader
+	// left is cancelled, not failed.
+	actions.SelectPost(store.PostSummary{FeedID: feed.ID, GUID: "other"}, 0)
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the abandoned extraction returned %v; want context.Canceled", err)
 	}
 }

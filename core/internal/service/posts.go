@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	appevent "github.com/sdttttt/ressu/core/internal/event"
@@ -17,6 +18,7 @@ import (
 	"github.com/sdttttt/ressu/core/internal/logging"
 	"github.com/sdttttt/ressu/core/internal/media"
 	"github.com/sdttttt/ressu/core/internal/store"
+	"github.com/sdttttt/ressu/core/internal/task"
 )
 
 // defaultLimit bounds a page of posts when the caller asks for none.
@@ -63,32 +65,46 @@ func (f SortField) normalize() SortField {
 	return SortFieldPublished
 }
 
+// maxExtractTitleRunes bounds the article title the extraction label
+// carries, so the status bar keeps its single line.
+const maxExtractTitleRunes = 24
+
 // Posts is the post service the frontend calls.
 type Posts struct {
 	store *store.Store
 	media *media.Cache
 	hub   *appevent.Hub
+	queue *task.Queue
+
+	// extractMu guards the identity of the extraction in flight, so a new
+	// one cancels it before joining the queue and the article it belongs
+	// to is never extracted twice side by side.
+	extractMu   sync.Mutex
+	extractKey  string
+	extractDone chan struct{}
 }
 
 // NewPosts serves the posts of st.
 func NewPosts(st *store.Store) *Posts {
-	return NewPostsWithMediaAndHub(st, nil, nil)
+	return NewPostsWithMediaAndHub(st, nil, nil, nil)
 }
 
 // NewPostsWithHub serves posts and publishes changes through hub.
 func NewPostsWithHub(st *store.Store, hub *appevent.Hub) *Posts {
-	return NewPostsWithMediaAndHub(st, nil, hub)
+	return NewPostsWithMediaAndHub(st, nil, hub, nil)
 }
 
 // NewPostsWithMedia serves posts whose remote images are rewritten to local
 // protocol URLs before they cross the binding boundary.
 func NewPostsWithMedia(st *store.Store, mediaCache *media.Cache) *Posts {
-	return NewPostsWithMediaAndHub(st, mediaCache, nil)
+	return NewPostsWithMediaAndHub(st, mediaCache, nil, nil)
 }
 
-// NewPostsWithMediaAndHub serves posts and publishes changes through hub.
-func NewPostsWithMediaAndHub(st *store.Store, mediaCache *media.Cache, hub *appevent.Hub) *Posts {
-	return &Posts{store: st, media: mediaCache, hub: hub}
+// NewPostsWithMediaAndHub serves posts, publishes changes through hub, and
+// runs extractions on queue. A nil queue keeps the extractions inline; a
+// nil hub only skips the broadcasts.
+func NewPostsWithMediaAndHub(st *store.Store, mediaCache *media.Cache, hub *appevent.Hub, queue *task.Queue) *Posts {
+	return &Posts{store: st, media: mediaCache, hub: hub, queue: queue}
 }
 
 // broadcastFeeds publishes the complete subscription state.
@@ -258,7 +274,13 @@ func (p *Posts) Get(feedID int64, guid string) (store.Post, error) {
 // ExtractFullText fetches the article page of one post, extracts its readable
 // body, and broadcasts the cleaned HTML so reading surfaces can show it in
 // place of the feed-provided content. Nothing is stored: reopening the
-// article falls back to the stored content.
+// article falls back to the stored content. On a queued service the request
+// runs as an interactive task that overtakes the background queue, one
+// extraction at a time: a request for another article cancels the one in
+// flight, and a repeated request for the same article waits for the run it
+// joins. The caller context only bounds the wait; the extraction itself
+// runs on the queue's context, and the queue releases the wait through the
+// task's Done signal whatever becomes of the task.
 func (p *Posts) ExtractFullText(ctx context.Context, feedID int64, guid string) error {
 	post, err := p.store.Post(feedID, guid)
 	if err != nil {
@@ -270,27 +292,126 @@ func (p *Posts) ExtractFullText(ctx context.Context, feedID int64, guid string) 
 		return errors.New("the article has no original page")
 	}
 
+	if p.queue == nil {
+		return p.extractArticle(ctx, post)
+	}
+
+	key := extractTaskKey(feedID, guid)
+	p.extractMu.Lock()
+	if p.extractDone != nil && p.extractKey == key {
+		// The same article is already queued or running: the run in
+		// flight covers this request.
+		done := p.extractDone
+		p.extractMu.Unlock()
+		return waitTask(ctx, done)
+	}
+	if p.extractDone != nil {
+		// Full-text extraction is exclusive: the user moved on, so the
+		// run they left behind stops before this one queues up.
+		p.queue.Cancel(p.extractKey)
+	}
+
+	var (
+		runErr error
+		done   = make(chan struct{})
+	)
+	submitted := p.queue.SubmitInteractive(task.Task{
+		Key:   key,
+		Label: extractLabel(post.Title),
+		Run: func(taskCtx context.Context, _ func(int)) error {
+			runErr = p.extractArticle(taskCtx, post)
+			return runErr
+		},
+		Done: done,
+	})
+	if !submitted {
+		p.extractMu.Unlock()
+		return errors.New("the extraction queue refused the request")
+	}
+	p.extractKey, p.extractDone = key, done
+	p.extractMu.Unlock()
+
+	if err := waitTask(ctx, done); err != nil {
+		p.forgetExtraction(key, done)
+		return err
+	}
+	p.forgetExtraction(key, done)
+	return runErr
+}
+
+// forgetExtraction releases the extraction slot once its wait has ended, so
+// a later request for the same article runs a fresh extraction instead of
+// waiting on a task that has already left the queue.
+func (p *Posts) forgetExtraction(key string, done chan struct{}) {
+	p.extractMu.Lock()
+	if p.extractKey == key && p.extractDone == done {
+		p.extractKey, p.extractDone = "", nil
+	}
+	p.extractMu.Unlock()
+}
+
+// CancelExtractExcept stops the extraction in flight unless it belongs to
+// the article the reader just selected. The app calls it when the selection
+// moves, so an extraction the user walked away from stops instead of
+// spending the network on a result nobody is reading.
+func (p *Posts) CancelExtractExcept(feedID int64, guid string) {
+	if p.queue == nil {
+		return
+	}
+	p.extractMu.Lock()
+	key := p.extractKey
+	p.extractMu.Unlock()
+	if key == "" || key == extractTaskKey(feedID, guid) {
+		return
+	}
+	p.queue.Cancel(key)
+}
+
+// extractArticle is the core of a full-text extraction, shared by the
+// inline path and the queued task: it fetches the page, extracts and cleans
+// the readable body, rewrites proxied images, and broadcasts the result.
+func (p *Posts) extractArticle(ctx context.Context, post store.Post) error {
 	content, err := extract.Article(ctx, post.URL, p.store.Prefs().StripTrackers)
 	if err != nil {
 		slog.Warn("full-text extraction failed",
 			"operation", "posts.extractFullText",
-			"feedId", feedID,
+			"feedId", post.FeedID,
 			"pageHost", feedHost(post.URL),
 			"error", redactedFeedError(post.URL, err))
 		return err
 	}
-	if p.media != nil && p.remoteResourcesGoProxy(feedID) {
+	if p.media != nil && p.remoteResourcesGoProxy(post.FeedID) {
 		content = p.media.RewriteHTML(content, post.URL)
 	}
 	logging.Debug("full-text extracted",
 		"operation", "posts.extractFullText",
-		"feedId", feedID,
+		"feedId", post.FeedID,
 		"bytes", len(content),
 	)
 	if p.hub != nil {
-		p.hub.PostFullText(feedID, guid, content)
+		p.hub.PostFullText(post.FeedID, post.GUID, content)
 	}
 	return nil
+}
+
+// extractTaskKey is the queue key of one article's extraction. The per-
+// article key keeps a repeated request merging into the run it joins while
+// the exclusive-cancel logic clears the way for every other article.
+func extractTaskKey(feedID int64, guid string) string {
+	return fmt.Sprintf("extract:%d:%s", feedID, guid)
+}
+
+// extractLabel builds the status-bar label of an extraction, trimming the
+// article title so the label keeps its single line.
+func extractLabel(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "无标题"
+	}
+	if runes := []rune(title); len(runes) > maxExtractTitleRunes {
+		title = string(runes[:maxExtractTitleRunes]) + "…"
+	}
+	return "提取全文：" + title
 }
 
 // remoteResourcesGoProxy reports whether article bodies of the feed should be

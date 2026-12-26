@@ -2,6 +2,8 @@
 package postheader
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"sync"
 
@@ -463,7 +465,9 @@ func (h *Header) extractFullText(post app.PostSummary) {
 		if window != nil && !window.IsDestroyed() {
 			window.Invalidate()
 		}
-		if err != nil {
+		// A cancelled run means the reader moved to another article; the
+		// queue stopped it and no failure toast is due.
+		if err != nil && !errors.Is(err, context.Canceled) {
 			h.notify("提取全文失败")
 		}
 	}()

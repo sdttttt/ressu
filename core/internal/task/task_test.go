@@ -553,3 +553,115 @@ func TestQueueRunsWithoutHub(t *testing.T) {
 		t.Fatal("Cancel of a finished task reported a match")
 	}
 }
+
+func TestQueueSignalsDoneOnCompletion(t *testing.T) {
+	q, events := newTestQueue(t)
+
+	left := make(chan struct{})
+	q.Submit(Task{Key: "job", Label: "job", Run: func(context.Context, func(int)) error {
+		return nil
+	}, Done: left})
+	select {
+	case <-left:
+	case <-time.After(eventTimeout):
+		t.Fatal("a completed task never closed Done")
+	}
+	if fin := waitFor(t, events, appevent.EventTaskFinished); fin.Task == nil || fin.Task.Key != "job" {
+		t.Fatalf("finished = %+v; want \"job\"", fin.Task)
+	}
+
+	// A task without a Done channel must not reach the signal helper.
+	q.Submit(Task{Key: "quiet", Label: "quiet", Run: func(context.Context, func(int)) error {
+		return nil
+	}})
+	fin := waitFor(t, events, appevent.EventTaskFinished)
+	if fin.Task == nil || fin.Task.Key != "quiet" || fin.Task.Err != "" {
+		t.Fatalf("finished = %+v; want a clean \"quiet\" run", fin.Task)
+	}
+}
+
+func TestQueueSignalsDoneOnCancel(t *testing.T) {
+	q, events := newTestQueue(t)
+
+	// A running task: Cancel releases the waiter through the context.
+	started := make(chan struct{})
+	running := make(chan struct{})
+	q.Submit(Task{Key: "running", Label: "running", Run: func(ctx context.Context, _ func(int)) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}, Done: running})
+	<-started
+	if !q.Cancel("running") {
+		t.Fatal("Cancel of the running task reported no match")
+	}
+	select {
+	case <-running:
+	case <-time.After(eventTimeout):
+		t.Fatal("a cancelled running task never closed Done")
+	}
+	fin := waitFor(t, events, appevent.EventTaskFinished)
+	if fin.Task == nil || fin.Task.Key != "running" || fin.Task.Err != "cancelled" {
+		t.Fatalf("finished = %+v; want a cancelled \"running\"", fin.Task)
+	}
+
+	// A pending task: Cancel removes it without a run, and Done is the
+	// only way its submitter learns the task is gone.
+	firstStarted := make(chan struct{})
+	release := make(chan struct{})
+	dropped := make(chan struct{})
+	ran := make(chan string, 1)
+	q.Submit(Task{Key: "long", Label: "long", Run: func(context.Context, func(int)) error {
+		close(firstStarted)
+		<-release
+		return nil
+	}})
+	<-firstStarted
+	q.Submit(Task{Key: "pending", Label: "pending", Run: func(context.Context, func(int)) error {
+		ran <- "pending"
+		return nil
+	}, Done: dropped})
+	if !q.Cancel("pending") {
+		t.Fatal("Cancel of the pending task reported no match")
+	}
+	select {
+	case <-dropped:
+	case <-time.After(eventTimeout):
+		t.Fatal("a cancelled pending task never closed Done")
+	}
+	close(release)
+	select {
+	case key := <-ran:
+		t.Fatalf("the cancelled task %q ran anyway", key)
+	default:
+	}
+}
+
+func TestQueueCloseSignalsDoneOfDroppedTasks(t *testing.T) {
+	hub := appevent.NewHub(nil, func(appevent.Event) error { return nil })
+	q := NewQueue(hub)
+	q.Run()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	q.Submit(Task{Key: "long", Label: "long", Run: func(context.Context, func(int)) error {
+		close(started)
+		<-release
+		return nil
+	}})
+	<-started
+
+	dropped := make(chan struct{})
+	q.Submit(Task{Key: "pending", Label: "pending", Run: func(context.Context, func(int)) error {
+		return nil
+	}, Done: dropped})
+
+	close(release)
+	q.Close()
+
+	select {
+	case <-dropped:
+	case <-time.After(eventTimeout):
+		t.Fatal("a pending task dropped by Close never closed Done")
+	}
+}
