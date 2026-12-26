@@ -517,10 +517,15 @@ func (s *Sidebar) drawTags(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot
 }
 
 // drawAllPostsRow draws the row that switches back to the aggregate view.
+// The row keeps a fixed height, without Grow: next to the growing
+// empty-state hint column, a growing row splits space the scroll's
+// content column never had — the row stretches past the pill, which
+// stays one row tall, and its text slides off the highlight. Between
+// plain rows the growth is inert, which is why the feed and tag rows
+// keep theirs.
 func (s *Sidebar) drawAllPostsRow(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, selected bool) {
 	row := ui.ButtonBase(c).
 		Key("tag-all-posts").
-		Grow(1).
 		Height(feedRowHeight).
 		Padding(10, 8).
 		Radius(6)
