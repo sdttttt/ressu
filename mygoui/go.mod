@@ -3,7 +3,7 @@ module github.com/sdttttt/ressu/mygoui
 go 1.27.4
 
 require (
-	github.com/egoist/mygo v0.10.0
+	github.com/egoist/mygo v0.11.1
 	github.com/sdttttt/ressu/core v0.0.0
 )
 
