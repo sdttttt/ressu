@@ -34,6 +34,28 @@ const (
 func Run() {
 	app := mygo.App
 	app.SetName("Ressu")
+	// bbolt opens the database as a single writer, so a second instance
+	// would die on an obscure file-lock error instead of doing anything
+	// useful. Request the lock before any storage opens: a later launch
+	// hands its command line to the running instance and exits quietly
+	// with a zero status, and that instance brings its window back
+	// (OnSecondInstance below).
+	if !app.RequestSingleInstanceLock() {
+		return
+	}
+	// Both this callback and the assignment of mainWin run on the UI
+	// event loop, so the plain variable needs no synchronization.
+	var mainWin *mygo.Window
+	app.OnSecondInstance(func([]string, string) {
+		if mainWin == nil || mainWin.IsDestroyed() {
+			return
+		}
+		if mainWin.IsMinimized() {
+			mainWin.Restore()
+		}
+		mainWin.Show()
+		mainWin.Focus()
+	})
 	if os.Getenv("MYGO_GENERATE") != "" {
 		generateDir := filepath.Join(os.TempDir(), "ressu-generate")
 		if err := os.MkdirAll(generateDir, 0o750); err != nil {
@@ -157,7 +179,7 @@ func Run() {
 		nativeUI.ApplyTheme(prefs.Theme)
 		setMenu(actions, help.Show)
 		about := newAboutInfo(app.Version())
-		if _, err := openWindow(statusModel, pageReady, func() {
+		win, err := openWindow(statusModel, pageReady, func() {
 			go func() {
 				if prefs.RefreshOnStart {
 					if _, err := feeds.RefreshStale(context.Background()); err != nil && !errors.Is(err, appcore.ErrRefreshing) {
@@ -171,9 +193,11 @@ func Run() {
 				// finished refresh queued itself.
 				tags.EnqueueBackfill()
 			}()
-		}, foreground, app.IsActive, about, notifications, confirmations, help, sidebar, postHeader, postList, actions); err != nil {
+		}, foreground, app.IsActive, about, notifications, confirmations, help, sidebar, postHeader, postList, actions)
+		if err != nil {
 			fatal("main window creation failed", err)
 		}
+		mainWin = win
 	})
 
 	if err := app.Run(); err != nil {
