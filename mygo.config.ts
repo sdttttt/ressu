@@ -14,7 +14,7 @@ export default defineConfig({
   devCommand: "bun run dev:web",
   buildCommand: "bun run build:web",
   // `bun run build:release` stages the DMG in a temp dir on the internal disk
-  // (scripts/build-release.sh): mygo creates the DMG staging directory inside
+  // (scripts/build-release.py): mygo creates the DMG staging directory inside
   // the `-o` output directory, and hdiutil refuses mountpoints on external
   // volumes mounted with `noowners` (e.g. this project on "oldman"). The
   // script copies the artifacts back to build/darwin-arm64/, so the final

@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "mygo dev",
     "build": "mygo build",
-    "build:release": "sh scripts/build-release.sh",
+    "build:release": "python3 scripts/build-release.py",
     "generate": "mygo generate",
     "dev:web": "vite --config webview/vite.config.ts",
     "build:web": "vite build --config webview/vite.config.ts",
