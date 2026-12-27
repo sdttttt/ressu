@@ -18,15 +18,15 @@
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "mygo-cli": "0.10.0",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@solidjs/web": "^2.0.4",
+    "@solidjs/web": "^2.0.5",
     "mygo-runtime": "0.10.0",
-    "solid-js": "^2.0.4"
+    "solid-js": "^2.0.6"
   }
 }
