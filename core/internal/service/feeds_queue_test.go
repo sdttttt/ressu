@@ -209,7 +209,7 @@ func TestQueuedRefreshBroadcastsTaskEvents(t *testing.T) {
 	}
 
 	// The refresh reports only through the task channel. A retired sync
-	// broadcast would drive a second loading spinner in the status bar.
+	// broadcast would drive a second loading indicator in the status bar.
 	collector.mu.Lock()
 	var retired []appevent.Event
 	for _, e := range collector.events {

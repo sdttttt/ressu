@@ -36,6 +36,13 @@ func TestStatusBarShowsBackgroundTask(t *testing.T) {
 	if !tester.HasText("导入订阅源") || !tester.HasText("1/3") {
 		t.Fatal("status bar is missing the running task with its progress")
 	}
+	info, ok := tester.AccessByRole(ui.RoleProgress, "导入订阅源")
+	if !ok {
+		t.Fatal("status bar is missing the task progress bar")
+	}
+	if want := 1.0 / 3.0; info.Now != want {
+		t.Fatalf("progress value = %v; want the done/total ratio %v", info.Now, want)
+	}
 }
 
 func TestStatusBarHidesFinishedTask(t *testing.T) {
@@ -69,9 +76,16 @@ func TestStatusBarShowsIndeterminateTask(t *testing.T) {
 	if tester.HasText("0/0") {
 		t.Fatal("an indeterminate task showed a progress fraction")
 	}
+	info, ok := tester.AccessByRole(ui.RoleProgress, "提取全文")
+	if !ok {
+		t.Fatal("status bar is missing the task progress bar")
+	}
+	if info.Now >= info.Min {
+		t.Fatalf("progress value = %v with min %v; want a negative indeterminate value", info.Now, info.Min)
+	}
 }
 
-func TestStatusBarShowsOnlyTheTaskSpinnerForRefresh(t *testing.T) {
+func TestStatusBarShowsOnlyOneProgressIndicatorForRefresh(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
 	model.SetTask(app.Task{Key: app.SyncTaskKey, Label: "刷新订阅源", Done: 1, Total: 4})
 	status := NewStatusBar(model, nil)
@@ -82,10 +96,19 @@ func TestStatusBarShowsOnlyTheTaskSpinnerForRefresh(t *testing.T) {
 	if !tester.HasText("刷新订阅源") || !tester.HasText("1/4") {
 		t.Fatal("status bar is missing the refresh task progress")
 	}
-	// A retired sync broadcast drove a second loading spinner; its copy
-	// must stay gone so a refresh renders exactly one indicator.
+	// A retired sync broadcast drove a second loading indicator; its
+	// copy must stay gone so a refresh renders exactly one progress bar.
+	indicators := 0
+	for _, info := range tester.AccessAll() {
+		if info.Role == ui.RoleProgress {
+			indicators++
+		}
+	}
+	if indicators != 1 {
+		t.Fatalf("the refresh rendered %d progress indicators; want exactly one", indicators)
+	}
 	if tester.HasText("正在刷新") {
-		t.Fatal("the retired sync spinner is still rendered")
+		t.Fatal("the retired sync progress copy is still rendered")
 	}
 }
 

@@ -23,7 +23,8 @@ var ErrTagLimit = errors.New("the post already carries the maximum number of tag
 const tagBackfillTaskKey = "tag-backfill"
 
 // tagBackfillTaskLabel names the tag backfill in the status bar. The task
-// has no total, so the bar shows the label with a spinner only.
+// has no total, so the bar shows the label with an indeterminate progress
+// bar only.
 const tagBackfillTaskLabel = "匹配文章标签"
 
 // PostRef identifies one stored post across feeds.

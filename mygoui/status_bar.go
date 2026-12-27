@@ -28,9 +28,11 @@ func (b *StatusBar) View(c *ui.Context) {
 	theme := guitheme.New(c, guitheme.Appearance{Theme: snapshot.Theme, FontSize: snapshot.FontSize, FontFamily: snapshot.UIFontFamily})
 	fontScale := guitheme.FontScale(snapshot.FontSize)
 	height := guitheme.StatusBarContentHeight * fontScale
+	// progressWidth keeps the task's progress bar compact enough for a
+	// row that also shows its label and done/total count.
+	progressWidth := 96 * fontScale
 	spacing := 12 * fontScale
 	gap := 8 * fontScale
-	indicator := 12 * fontScale
 
 	ui.Column(c).Shrink(0).Children(func() {
 		ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
@@ -45,9 +47,12 @@ func (b *StatusBar) View(c *ui.Context) {
 
 				if snapshot.Task != nil {
 					divider(c, theme, fontScale)
-					ui.Spinner(c).Size(indicator, indicator).Label(snapshot.Task.Label)
 					ui.Textf(c, "%s", snapshot.Task.Label).
 						TextColor(theme.TextMuted).MinWidth(0).SingleLine()
+					// A negative value asks the bar for its animated
+					// indeterminate mode when the task has no total.
+					ui.Progress(c, taskProgressValue(snapshot.Task)).
+						Label(snapshot.Task.Label).Width(progressWidth).Shrink(0)
 					if snapshot.Task.Total > 0 {
 						ui.Textf(c, "%d/%d", snapshot.Task.Done, snapshot.Task.Total).
 							TextColor(theme.TextMuted).FontFeatures("tnum").
@@ -85,6 +90,16 @@ func (b *StatusBar) View(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// taskProgressValue maps a task onto the progress bar's value: the
+// done/total ratio when the total is known, and a negative value (the
+// bar's indeterminate mode) when it is not.
+func taskProgressValue(task *app.Task) float64 {
+	if task.Total <= 0 {
+		return -1
+	}
+	return float64(task.Done) / float64(task.Total)
 }
 
 func divider(c *ui.Context, theme *ui.Theme, fontScale float32) {

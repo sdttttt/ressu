@@ -835,7 +835,7 @@ func TestTagsCreateQueuesTheBackfillTask(t *testing.T) {
 	})
 
 	// The task carries the backfill identity with an indeterminate total,
-	// so the status bar shows its label with a spinner only.
+	// so the status bar shows its label with an indeterminate progress bar.
 	started := collector.of(appevent.EventTaskStarted)
 	if len(started) != 1 || started[0].Task == nil ||
 		started[0].Task.Key != tagBackfillTaskKey ||
