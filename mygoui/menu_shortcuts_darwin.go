@@ -13,6 +13,6 @@ import (
 // never take Command chords, while a plain Shift+/ loses its character to
 // them outside text fields, so neither the engine nor the menu ever sees
 // the "?" to match.
-func installMenuShortcuts(c *ui.Context, _ *app.App, showHelp func()) {
-	c.OnWindowShortcut(ui.Super, ui.KeySlash, showHelp)
+func installMenuShortcuts(_ *app.App, showHelp func()) {
+	ui.Shortcut(ui.Super, ui.KeySlash, showHelp)
 }

@@ -12,9 +12,9 @@ import (
 
 func TestIconButtonRunsEnabledAction(t *testing.T) {
 	clicked := make(chan struct{}, 1)
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		theme := ui.LightTheme()
-		widget.IconButton(c, widget.ThemeIconButtonColors(theme), widget.IconButtonOptions{
+		widget.IconButton(widget.ThemeIconButtonColors(theme), widget.IconButtonOptions{
 			Icon:     icon.Search,
 			Label:    "Test action",
 			Size:     28,

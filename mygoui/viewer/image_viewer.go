@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/sdttttt/ressu/core/app"
@@ -91,8 +92,8 @@ func renderClipboardPNG(source ui.ImageSource) ([]byte, error) {
 		return nil, errors.New("could not copy an image without dimensions")
 	}
 
-	pixels := ui.Render(func(c *ui.Context) {
-		ui.Image(c, source).Fill().Fit(ui.Contain)
+	pixels := ui.Render(func() {
+		ui.Image(func() ui.ImageSource { return source }).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, pixelWidth, pixelHeight, 1)
 
 	var output bytes.Buffer
@@ -117,7 +118,7 @@ func openImageViewer(parent *mygo.Window, content imageViewerContent, alt string
 
 	if content.image != nil {
 		var viewer *mygo.Window
-		options.Content = ui.View(func(c *ui.Context) { imageViewerView(c, &content, viewer) })
+		options.Content = ui.View(func() { imageViewerView(&content, viewer) })
 		viewer = appwindow.New(parent, options)
 		return
 	} else {
@@ -127,20 +128,22 @@ func openImageViewer(parent *mygo.Window, content imageViewerContent, alt string
 }
 
 // imageViewerView draws the image and its native viewer actions.
-func imageViewerView(c *ui.Context, content *imageViewerContent, viewer *mygo.Window) {
-	ui.Image(c, content.image).Fill().Fit(ui.Contain).ContextMenu(func(m *ui.Menu) {
+func imageViewerView(content *imageViewerContent, viewer *mygo.Window) {
+	ui.Image(func() ui.ImageSource { return content.image }).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill)).ContextMenu(func(m *ui.Menu) {
 		copyItem := m.Item("复制图片")
 		pngData, err := content.clipboardPNG()
 		copyItem.Disabled(err != nil)
-		if copyItem.Chosen() && err == nil {
-			_ = mygo.Clipboard.WriteImage(pngData)
-		}
+		copyItem.OnClick(func() {
+			if err == nil {
+				_ = mygo.Clipboard.WriteImage(pngData)
+			}
+		})
 
 		downloadItem := m.Item("下载图片")
 		downloadItem.Disabled(viewer == nil || len(content.data) == 0)
-		if downloadItem.Chosen() {
+		downloadItem.OnClick(func() {
 			downloadImageViewerImage(viewer, content)
-		}
+		})
 	})
 }
 

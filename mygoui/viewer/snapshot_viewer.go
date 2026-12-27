@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/sdttttt/ressu/core/app"
@@ -63,7 +64,7 @@ func OpenSnapshot(
 		Parent:          parent,
 		StateKey:        "snapshot-viewer",
 		BackgroundColor: "#ffffff",
-		Content:         ui.View(func(c *ui.Context) { content.draw(c) }),
+		Content:         ui.View(func() { content.draw() }),
 	})
 	content.window = window
 	return nil
@@ -92,45 +93,44 @@ func newSnapshotViewerContent(
 }
 
 // draw renders the preview toolbar and scrollable snapshot image.
-func (v *snapshotViewerContent) draw(c *ui.Context) {
-	theme := guitheme.New(c, guitheme.Appearance{Theme: app.ThemeLight, FontSize: app.FontSizeMedium})
-	ui.Themed(c, theme).Fill().Children(func() {
-		ui.Column(c).Fill().Background(theme.Background).Children(func() {
-			ui.Row(c).Shrink(0).
-				Padding(theme.Space(3), theme.Space(4)).
-				Gap(theme.Space(3)).
-				AlignItems(ui.Center).
+func (v *snapshotViewerContent) draw() {
+	theme := guitheme.New(guitheme.Appearance{Theme: app.ThemeLight, FontSize: app.FontSizeMedium})
+	ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Background)).Children(func() {
+			// TODO(mygo 1.0): .Padding(theme.Space(3)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Gap(theme.Space(3)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(s.NoShrink(true), s.Padding(theme.Space(3), theme.Space(4)), s.Gap(theme.Space(3)), s.Align(s.Center)).
 				Children(func() {
-					ui.Text(c, v.title).
-						Grow(1).
-						MinWidth(0).
-						MaxLines(1).
-						Wrap().
-						Ellipsis("…").
-						FontWeight(600).
-						TextColor(theme.Text)
-					v.drawSave(c)
-					v.drawCopy(c)
+					// TODO(mygo 1.0): .TextColor(theme.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(v.title).
+						Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"), s.FontWeight(600), s.TextColor(theme.Text))
+					v.drawSave()
+					v.drawCopy()
 				})
-			ui.Box(c).Shrink(0).FillWidth().Height(1).Background(theme.Border)
-			ui.Scroll(c).Grow(1).MinHeight(0).
-				Padding(theme.Space(4)).
-				Background(theme.Background).
+			// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.NoShrink(true), s.Width(s.Fill), s.Height(1), s.Background(theme.Border))
+			// TODO(mygo 1.0): .Padding(theme.Space(4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(theme.Space(4)), s.Background(theme.Background)).
 				Children(func() {
 					width, height := ui.ImageSize(v.image.image)
-					ui.Image(c, v.image.image).
-						MaxWidthPercent(100).
-						AspectRatio(width / height)
+					// TODO(mygo 1.0): .AspectRatio(width / height) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.AspectRatio(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Image(func() ui.ImageSource { return v.image.image }).
+						Style(s.MaxWidth(s.Percent(100)), s.AspectRatio(width/height))
 				})
 		})
 	})
 }
 
 // drawSave renders the save action and reports its result.
-func (v *snapshotViewerContent) drawSave(c *ui.Context) {
-	save := ui.PrimaryButton(c, "保存")
+func (v *snapshotViewerContent) drawSave() {
+	save := ui.PrimaryButton("保存")
 	save.Disabled(v.busy)
-	if save.Clicked() && !v.busy && v.callbacks.Save != nil {
+	save.OnClick(func() {
+		if v.busy || v.callbacks.Save == nil {
+			return
+		}
 		v.busy = true
 		path, err := v.callbacks.Save(v.parent, v.image.data, v.title)
 		v.busy = false
@@ -143,14 +143,17 @@ func (v *snapshotViewerContent) drawSave(c *ui.Context) {
 		}
 		v.notify("success", "快照已保存")
 		v.notify("info", path)
-	}
+	})
 }
 
 // drawCopy renders the clipboard action and reports its result.
-func (v *snapshotViewerContent) drawCopy(c *ui.Context) {
-	copy := ui.Button(c, "复制")
+func (v *snapshotViewerContent) drawCopy() {
+	copy := ui.Button("复制")
 	copy.Disabled(v.busy)
-	if copy.Clicked() && !v.busy && v.callbacks.Copy != nil {
+	copy.OnClick(func() {
+		if v.busy || v.callbacks.Copy == nil {
+			return
+		}
 		v.busy = true
 		err := v.callbacks.Copy(v.image.data)
 		v.busy = false
@@ -159,7 +162,7 @@ func (v *snapshotViewerContent) drawCopy(c *ui.Context) {
 			return
 		}
 		v.notify("success", "快照已复制到剪贴板")
-	}
+	})
 }
 
 // notify forwards a result to application notifications, falling back to the
@@ -170,6 +173,7 @@ func (v *snapshotViewerContent) notify(level, message string) {
 	}
 	v.callbacks.Notify(level, message)
 	if v.window != nil && !v.window.IsDestroyed() {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		v.window.Invalidate()
 	}
 }

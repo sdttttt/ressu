@@ -474,8 +474,8 @@ func TestPostListMatchesWebviewTextSize(t *testing.T) {
 	postList := New(model, Callbacks{})
 
 	var fontSize float32
-	tester := ui.NewTester(func(c *ui.Context) {
-		fontSize = postList.Theme(c).FontSize
+	tester := ui.NewTester(func() {
+		fontSize = postList.Theme().FontSize
 	}, 360, 520)
 	tester.Frame()
 

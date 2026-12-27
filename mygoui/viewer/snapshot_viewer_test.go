@@ -36,7 +36,7 @@ func TestSnapshotViewerRunsSaveAndCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) { content.draw(c) }, 960, 640)
+	tester := ui.NewTester(func() { content.draw() }, 960, 640)
 	if err := tester.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestSnapshotViewerReportsFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) { content.draw(c) }, 960, 640)
+	tester := ui.NewTester(func() { content.draw() }, 960, 640)
 	if err := tester.Click("保存"); err != nil {
 		t.Fatal(err)
 	}

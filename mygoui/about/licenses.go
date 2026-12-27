@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	guitheme "github.com/sdttttt/ressu/mygoui/theme"
@@ -72,7 +73,7 @@ func openLicenses(parent *mygo.Window, info Info) {
 	}
 	licensesWindow.Unlock()
 
-	view := &licensesView{info: info, entries: loadLicenses(), split: licensesListShare}
+	view := &licensesView{info: info, entries: loadLicenses(), split: ui.NewSignal(licensesListShare)}
 	options := mygo.WindowOptions{
 		Title:           "开源许可",
 		Width:           licensesWidth,
@@ -83,7 +84,7 @@ func openLicenses(parent *mygo.Window, info Info) {
 		Parent:          parent,
 		StateKey:        "licenses",
 		BackgroundColor: "light-dark(#ffffff, #101012)",
-		Content:         ui.View(func(c *ui.Context) { view.draw(c) }),
+		Content:         ui.View(func() { view.draw() }),
 	}
 	window := appwindow.New(parent, options)
 	view.window = window
@@ -105,36 +106,40 @@ type licensesView struct {
 	info     Info
 	entries  []licenseEntry
 	selected int
-	split    float32
+	split    *ui.Signal[float32]
 	window   *mygo.Window
 }
 
 // draw renders one frame of the licenses window.
-func (v *licensesView) draw(c *ui.Context) {
-	theme := guitheme.New(c, guitheme.Appearance{Theme: v.info.Theme, FontSize: v.info.FontSize, FontFamily: v.info.UIFontFamily})
+func (v *licensesView) draw() {
+	theme := guitheme.New(guitheme.Appearance{Theme: v.info.Theme, FontSize: v.info.FontSize, FontFamily: v.info.UIFontFamily})
 
-	ui.Themed(c, theme).Fill().Children(func() {
-		ui.SplitPercent(c, &v.split, func() { v.drawList(c, theme) }, func() { v.drawDetail(c, theme) }).Fill().Grow(1)
+	ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.SplitPercent(v.split, func() { v.drawList(theme) }, func() { v.drawDetail(theme) }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
 
-		ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
-		ui.Row(c).Shrink(0).Padding(12, 20).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Textf(c, "%d 个组件", len(v.entries)).TextColor(theme.TextMuted).Grow(1)
-			if ui.Button(c, "关闭").Clicked() && v.window != nil {
-				v.window.Close()
-			}
+		// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(theme.Border))
+		ui.Row().Style(s.NoShrink(true), s.Padding(12, 20), s.Gap(12), s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Textf("%d 个组件", len(v.entries)).Style(s.TextColor(theme.TextMuted), s.Grow(1))
+			ui.Button("关闭").OnClick(func() {
+				if v.window != nil {
+					v.window.Close()
+				}
+			})
 		})
 	})
 }
 
 // drawList draws the scrollable list of licensed dependencies.
-func (v *licensesView) drawList(c *ui.Context, theme *ui.Theme) {
+func (v *licensesView) drawList(theme *ui.Theme) {
 	if v.selected >= len(v.entries) {
 		v.selected = max(len(v.entries)-1, 0)
 	}
-	ui.Scroll(c).Grow(1).MinHeight(0).Padding(8, 12).Children(func() {
-		ui.Column(c).Fill().Gap(2).Children(func() {
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(2)).Children(func() {
 			for i, entry := range v.entries {
-				v.drawEntryRow(c, theme, i, entry)
+				v.drawEntryRow(theme, i, entry)
 			}
 		})
 	})
@@ -142,45 +147,56 @@ func (v *licensesView) drawList(c *ui.Context, theme *ui.Theme) {
 
 // drawEntryRow draws one dependency row of the list pane; the selected row
 // carries a highlight and its license shows in the detail pane.
-func (v *licensesView) drawEntryRow(c *ui.Context, theme *ui.Theme, index int, entry licenseEntry) {
-	row := ui.ButtonBase(c).
+func (v *licensesView) drawEntryRow(theme *ui.Theme, index int, entry licenseEntry) {
+	row := ui.ButtonBase().
 		Key("license-"+strconv.Itoa(index)).
-		Grow(1).
-		Padding(8, 10).
-		Radius(6)
-	if index == v.selected {
-		row.Background(theme.Selection)
-	}
+		// TODO(mygo 1.0): the selection highlight reads v.selected, a plain field the view reads once; S2 moves it into a signal
+		Style(s.Grow(1), s.Padding(8, 10), s.Radius(6), s.Background(func() s.Color {
+			if index == v.selected {
+				return theme.Selection
+			}
+			return s.Transparent
+		}))
 	row.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, entry.Name).Grow(1).Ellipsis("…")
-			ui.Text(c, entry.Version).TextColor(theme.TextMuted)
-			ui.Badge(c, entry.License).Background(theme.Surface).TextColor(theme.Text)
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text(entry.Name).Style(s.Grow(1), s.Ellipsis("…"))
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(entry.Version).Style(s.TextColor(theme.TextMuted))
+			// TODO(mygo 1.0): .Background(theme.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .TextColor(theme.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Badge(entry.License).Style(s.Background(theme.Surface), s.TextColor(theme.Text))
 		})
 	})
-	if row.Clicked() {
+	// TODO(mygo 1.0): this handler changes v.selected, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	row.OnClick(func() {
 		v.selected = index
-	}
+	})
 }
 
 // drawDetail draws the selected dependency's license name, link, and full
 // text, or a fallback notice when no entry is available.
-func (v *licensesView) drawDetail(c *ui.Context, theme *ui.Theme) {
-	ui.Scroll(c).Grow(1).MinHeight(0).Padding(16, 20).Children(func() {
-		ui.Column(c).Fill().Gap(8).Children(func() {
+func (v *licensesView) drawDetail(theme *ui.Theme) {
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(16, 20)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.selected < 0 || v.selected >= len(v.entries) {
-				ui.Text(c, "许可数据缺失").TextColor(theme.TextMuted)
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("许可数据缺失").Style(s.TextColor(theme.TextMuted))
 				return
 			}
 			entry := v.entries[v.selected]
-			ui.Text(c, entry.Name).Bold().Ellipsis("…")
-			ui.Textf(c, "版本 %s", entry.Version).TextColor(theme.TextMuted)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Badge(c, entry.License).Background(theme.Surface).TextColor(theme.Text)
-				ui.Link(c, entry.URL, entry.URL)
+			ui.Text(entry.Name).Style(s.FontWeight(s.Bold), s.Ellipsis("…"))
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Textf("版本 %s", entry.Version).Style(s.TextColor(theme.TextMuted))
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .Background(theme.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .TextColor(theme.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Badge(entry.License).Style(s.Background(theme.Surface), s.TextColor(theme.Text))
+				ui.Link(entry.URL, entry.URL)
 			})
-			ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
-			ui.Text(c, entry.Text).Selectable().Font("monospace")
+			// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(theme.Border))
+			ui.Text(entry.Text).Selectable().Style(s.Font("monospace"))
 		})
 	})
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/sdttttt/ressu/core/app"
@@ -93,10 +94,10 @@ func open(parent *mygo.Window, edit *app.Feed, callbacks Callbacks) {
 
 	prefs := callbacks.Appearance()
 	view := &addFeedView{
-		callbacks:       callbacks,
-		prefs:           prefs,
-		remoteResources: prefs.RemoteResources,
+		callbacks: callbacks,
+		prefs:     prefs,
 	}
+	view.remoteResources.Set(prefs.RemoteResources)
 	if edit != nil {
 		view.applyEdit(*edit)
 	}
@@ -114,7 +115,7 @@ func open(parent *mygo.Window, edit *app.Feed, callbacks Callbacks) {
 		Parent:          parent,
 		StateKey:        "add-feed",
 		BackgroundColor: "light-dark(#ffffff, #101012)",
-		Content:         ui.View(func(c *ui.Context) { view.draw(c) }),
+		Content:         ui.View(func() { view.draw() }),
 	}
 	window := appwindow.New(parent, options)
 	view.window = window
@@ -138,25 +139,25 @@ func open(parent *mygo.Window, edit *app.Feed, callbacks Callbacks) {
 func (s *addFeedView) applyEdit(feed app.Feed) {
 	s.edit = &feed
 	s.openedAt = time.Now()
-	s.url = feed.URL
+	s.url.Set(feed.URL)
 	s.testedURL = feed.URL
 	if feed.RemoteResources != "" {
-		s.remoteResources = feed.RemoteResources
+		s.remoteResources.Set(feed.RemoteResources)
 	}
-	s.title = ""
+	s.title.Set("")
 	s.lastTitle = ""
 	s.titleTouched = false
 	if feed.CustomTitle {
-		s.title = feed.Title
+		s.title.Set(feed.Title)
 		s.titleTouched = true
 	}
 	s.preview = nil
 	s.testing = false
 	s.pending = false
 	if feed.KeepCount > 0 {
-		s.keepCount = strconv.Itoa(feed.KeepCount)
+		s.keepCount.Set(strconv.Itoa(feed.KeepCount))
 	} else {
-		s.keepCount = ""
+		s.keepCount.Set("")
 	}
 	s.clearError()
 }
@@ -168,10 +169,10 @@ type addFeedView struct {
 	edit            *app.Feed
 	openedAt        time.Time // reference time for relative health timestamps
 	window          *mygo.Window
-	url             string
-	title           string
-	remoteResources string
-	keepCount       string
+	url             ui.Signal[string]
+	title           ui.Signal[string]
+	remoteResources ui.Signal[string]
+	keepCount       ui.Signal[string]
 	testedURL       string
 	titleTouched    bool
 	lastTitle       string
@@ -184,57 +185,58 @@ type addFeedView struct {
 }
 
 // draw renders one frame of the subscription form.
-func (s *addFeedView) draw(c *ui.Context) {
-	theme := guitheme.New(c, guitheme.Appearance{Theme: s.prefs.Theme, FontSize: s.prefs.FontSize, FontFamily: s.prefs.UIFontFamily})
+func (s *addFeedView) draw() {
+	theme := guitheme.New(guitheme.Appearance{Theme: s.prefs.Theme, FontSize: s.prefs.FontSize, FontFamily: s.prefs.UIFontFamily})
 
-	ui.Themed(c, theme).Fill().Children(func() {
-		ui.Scroll(c).Grow(1).MinHeight(0).Padding(20, 24).Children(func() {
-			ui.Form(c, func() {
+	ui.Themed(theme).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(20, 24)).Children(func() {
+			ui.Form(func() {
 				if s.edit != nil {
-					s.drawHealth(c, theme)
+					s.drawHealth(theme)
 				}
-				ui.Field(c, "订阅地址", func() {
-					if ui.TextInput(c, &s.url).
-						Placeholder("https://example.com/feed.xml").Changed() {
+				ui.Field("订阅地址", func() {
+					ui.TextInput(&s.url).
+						Placeholder("https://example.com/feed.xml").OnChange(func() {
 						s.invalidateTest()
-					}
+					})
 				})
-				ui.Field(c, "订阅名称", func() {
-					input := ui.TextInput(c, &s.title)
+				ui.Field("订阅名称", func() {
+					input := ui.TextInput(&s.title)
 					if s.titleTouched {
 						input.Placeholder(s.previewTitle())
 					} else {
 						input.Placeholder("自动使用订阅源名称")
 					}
-					if s.title != "" && s.title != s.lastTitle {
+					if s.title.Get() != "" && s.title.Get() != s.lastTitle {
 						s.titleTouched = true
 					}
-					s.lastTitle = s.title
+					s.lastTitle = s.title.Get()
 				}).Description("留空时使用订阅源名称。")
-				ui.Field(c, "远程资源访问方式", func() {
-					ui.RadioGroup(c, func() {
-						ui.Radio(c, &s.remoteResources,
+				ui.Field("远程资源访问方式", func() {
+					ui.RadioGroup(func() {
+						ui.Radio(&s.remoteResources,
 							app.ResourceAccessGoProxy, "由 Ressu 代理并缓存")
-						ui.Radio(c, &s.remoteResources,
+						ui.Radio(&s.remoteResources,
 							app.ResourceAccessWebview, "由 WebView 直接加载")
 					})
 				}).Description("只影响这个订阅源的正文图片加载。")
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if s.edit != nil {
-					ui.Field(c, "文章保留数", func() {
-						ui.TextInput(c, &s.keepCount).Placeholder("跟随全局设置")
+					ui.Field("文章保留数", func() {
+						ui.TextInput(&s.keepCount).Placeholder("跟随全局设置")
 					}).Description(fmt.Sprintf("只影响这个订阅源，范围 %d–%d；留空时跟随全局设置。",
 						app.MinPostsPerFeed, app.MaxPostsPerFeed))
 				}
 			})
 
-			ui.Column(c).Padding(16, 0).Gap(8).Children(func() {
+			ui.Column().Style(style.Padding(16, 0), style.Gap(8)).Children(func() {
 				testLabel := "测试地址"
 				if s.testing {
 					testLabel = "正在测试…"
 				}
-				if ui.Button(c, testLabel).Disabled(s.testing || s.pending || s.importing).Clicked() {
+				ui.Button(testLabel).Disabled(s.testing || s.pending || s.importing).OnClick(func() {
 					s.startTest()
-				}
+				})
 				addLabel := "添加订阅"
 				if s.edit != nil {
 					addLabel = "保存修改"
@@ -246,45 +248,53 @@ func (s *addFeedView) draw(c *ui.Context) {
 						addLabel = "正在添加…"
 					}
 				}
-				feedURL := strings.TrimSpace(s.url)
+				feedURL := strings.TrimSpace(s.url.Get())
 				addDisabled := s.pending || s.testing || s.importing || feedURL == ""
 				if feedURL != s.testedURL && (s.edit == nil || feedURL != s.edit.URL) {
 					addDisabled = true
 				}
-				if ui.Button(c, addLabel).Disabled(addDisabled).Clicked() {
+				ui.Button(addLabel).Disabled(addDisabled).OnClick(func() {
 					s.startAdd()
-				}
+				})
 			})
 
-			ui.Column(c).Gap(8).Children(func() {
+			ui.Column().Style(style.Gap(8)).Children(func() {
 				if s.preview != nil {
-					s.drawPreview(c, theme)
+					s.drawPreview(theme)
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if s.err != "" {
-					ui.Text(c, s.err).TextColor(theme.Danger)
+					// TODO(mygo 1.0): .TextColor(theme.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(s.err).Style(style.TextColor(theme.Danger))
 				}
 			})
 		})
 
-		ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
-		ui.Row(c).Shrink(0).Padding(6, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+		// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Height(1), style.NoShrink(true), style.Background(theme.Border))
+		ui.Row().Style(style.NoShrink(true), style.Padding(6, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case s.err != "":
-				ui.Text(c, s.err).TextColor(theme.Danger).Grow(1)
+				// TODO(mygo 1.0): .TextColor(theme.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(s.err).Style(style.TextColor(theme.Danger), style.Grow(1))
 			case s.importing:
-				ui.Spinner(c)
-				ui.Text(c, "正在导入订阅列表…").TextColor(theme.TextMuted).Grow(1)
+				ui.Spinner()
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("正在导入订阅列表…").Style(style.TextColor(theme.TextMuted), style.Grow(1))
 			default:
-				ui.Text(c, "支持 RSS、Atom 和 JSON Feed").TextColor(theme.TextMuted).Grow(1)
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("支持 RSS、Atom 和 JSON Feed").Style(style.TextColor(theme.TextMuted), style.Grow(1))
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.edit == nil {
 				importLabel := "导入 OPML…"
 				if s.importing {
 					importLabel = "正在导入…"
 				}
-				if ui.Button(c, importLabel).Disabled(s.pending || s.testing || s.importing).Clicked() {
+				ui.Button(importLabel).Disabled(s.pending || s.testing || s.importing).OnClick(func() {
 					s.startImport()
-				}
+				})
 			}
 		})
 	})
@@ -293,7 +303,7 @@ func (s *addFeedView) draw(c *ui.Context) {
 // drawHealth renders the read-only refresh state of the edited feed. The
 // window is a snapshot taken when the edit started, so the relative stamp
 // does not tick while the window stays open.
-func (s *addFeedView) drawHealth(c *ui.Context, theme *ui.Theme) {
+func (s *addFeedView) drawHealth(theme *ui.Theme) {
 	status, color := "尚未刷新", theme.TextMuted
 	switch {
 	case s.edit.LastFetchedAt == nil:
@@ -302,55 +312,65 @@ func (s *addFeedView) drawHealth(c *ui.Context, theme *ui.Theme) {
 	default:
 		status, color = "正常", theme.Text
 	}
-	ui.Field(c, "状态", func() {
-		ui.Text(c, status).TextColor(color)
+	ui.Field("状态", func() {
+		// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(status).Style(style.TextColor(color))
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.edit.LastFetchedAt != nil {
 		fetched := *s.edit.LastFetchedAt
-		ui.Field(c, "上次刷新", func() {
-			ui.Text(c, format.RelativeTime(fetched, s.openedAt)).
-				FontFeatures("tnum").Tooltip(format.DateTime(fetched))
+		ui.Field("上次刷新", func() {
+			ui.Text(format.RelativeTime(fetched, s.openedAt)).
+				Style(style.FontFeatures("tnum")).Tooltip(format.DateTime(fetched))
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.edit.LastError != "" {
-		ui.Field(c, "错误信息", func() {
-			ui.Text(c, s.edit.LastError).TextColor(theme.Danger)
+		ui.Field("错误信息", func() {
+			// TODO(mygo 1.0): .TextColor(theme.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(s.edit.LastError).Style(style.TextColor(theme.Danger))
 		})
 	}
 }
 
 // drawPreview renders the validated subscription metadata.
-func (s *addFeedView) drawPreview(c *ui.Context, theme *ui.Theme) {
-	ui.Column(c).Gap(8).Children(func() {
-		ui.Text(c, "订阅预览").TextColor(theme.TextMuted).FontSize(12)
-		ui.Text(c, s.previewTitle())
+func (s *addFeedView) drawPreview(theme *ui.Theme) {
+	ui.Column().Style(style.Gap(8)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("订阅预览").Style(style.TextColor(theme.TextMuted), style.FontSize(12))
+		ui.Text(s.previewTitle())
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.preview.SiteURL != "" {
-			ui.Text(c, s.preview.SiteURL).TextColor(theme.TextMuted)
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(s.preview.SiteURL).Style(style.TextColor(theme.TextMuted))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.preview.Description != "" {
-			ui.Text(c, s.preview.Description)
+			ui.Text(s.preview.Description)
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.preview.Language != "" {
-			ui.Textf(c, "语言：%s", s.preview.Language).
-				TextColor(theme.TextMuted)
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Textf("语言：%s", s.preview.Language).
+				Style(style.TextColor(theme.TextMuted))
 		}
 	})
 }
 
 // previewTitle chooses the user title, preview title, or URL.
 func (s *addFeedView) previewTitle() string {
-	if s.title != "" {
-		return s.title
+	if s.title.Get() != "" {
+		return s.title.Get()
 	}
 	if s.preview != nil && s.preview.Title != "" {
 		return s.preview.Title
 	}
-	return strings.TrimSpace(s.url)
+	return strings.TrimSpace(s.url.Get())
 }
 
 // startTest validates the address without creating a subscription.
 func (s *addFeedView) startTest() {
-	feedURL := strings.TrimSpace(s.url)
+	feedURL := strings.TrimSpace(s.url.Get())
 	if feedURL == "" || !s.beginBusy(&s.testing, "测试中不能同时执行其他操作") {
 		return
 	}
@@ -372,7 +392,7 @@ func (s *addFeedView) startTest() {
 			s.testedURL = feedURL
 			s.preview = &preview
 			if !s.titleTouched {
-				s.title = ""
+				s.title.Set("")
 			}
 			s.resizeForPreview(true)
 		})
@@ -382,8 +402,8 @@ func (s *addFeedView) startTest() {
 // startAdd creates the subscription, or saves the edited one, and closes the
 // window on success.
 func (s *addFeedView) startAdd() {
-	feedURL := strings.TrimSpace(s.url)
-	title := strings.TrimSpace(s.title)
+	feedURL := strings.TrimSpace(s.url.Get())
+	title := strings.TrimSpace(s.title.Get())
 	tested := feedURL != "" && (feedURL == s.testedURL || (s.edit != nil && feedURL == s.edit.URL))
 	if !tested {
 		s.err = "请先测试订阅地址"
@@ -393,7 +413,7 @@ func (s *addFeedView) startAdd() {
 		s.invalidate()
 		return
 	}
-	keepCount, err := parseKeepCount(s.keepCount)
+	keepCount, err := parseKeepCount(s.keepCount.Get())
 	if err != nil {
 		s.err = err.Error()
 		s.invalidate()
@@ -408,9 +428,9 @@ func (s *addFeedView) startAdd() {
 	go func() {
 		var err error
 		if s.edit != nil {
-			_, err = s.callbacks.Save(context.Background(), s.edit.ID, title, feedURL, s.remoteResources, keepCount)
+			_, err = s.callbacks.Save(context.Background(), s.edit.ID, title, feedURL, s.remoteResources.Get(), keepCount)
 		} else {
-			_, err = s.callbacks.Add(context.Background(), title, feedURL, s.remoteResources, keepCount)
+			_, err = s.callbacks.Add(context.Background(), title, feedURL, s.remoteResources.Get(), keepCount)
 		}
 		window := s.window
 		s.complete(func() {
@@ -492,13 +512,13 @@ func (s *addFeedView) complete(update func()) {
 
 // reset clears the completed subscription draft.
 func (s *addFeedView) reset() {
-	s.url = ""
-	s.title = ""
+	s.url.Set("")
+	s.title.Set("")
 	s.lastTitle = ""
 	s.testedURL = ""
 	s.titleTouched = false
 	s.preview = nil
-	s.keepCount = ""
+	s.keepCount.Set("")
 	s.clearError()
 }
 
@@ -523,7 +543,7 @@ func (s *addFeedView) clearError() {
 
 // invalidateTest drops the preview when the tested address changes.
 func (s *addFeedView) invalidateTest() {
-	if s.testedURL != "" && strings.TrimSpace(s.url) != s.testedURL {
+	if s.testedURL != "" && strings.TrimSpace(s.url.Get()) != s.testedURL {
 		s.testedURL = ""
 		s.preview = nil
 		s.resizeForPreview(false)
@@ -569,6 +589,7 @@ func (s *addFeedView) fail(err error) {
 // invalidate requests a redraw when the window still exists.
 func (s *addFeedView) invalidate() {
 	if window := s.window; window != nil && !window.IsDestroyed() {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		window.Invalidate()
 	}
 }

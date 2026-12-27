@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/sdttttt/ressu/core/app"
@@ -56,6 +57,7 @@ type postThumb struct {
 	missing bool
 }
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // List renders articles with the WebView list's visual contract.
 //
 // All state below is owned by the main UI thread: View, shortcuts, and draw
@@ -89,13 +91,13 @@ type List struct {
 
 	appliedPostVersion uint64
 	query              app.PostQuery
-	search             string
+	search             *ui.Signal[string]
 	searchOpen         bool
 	searchTimer        *time.Timer
-	searchScope        int
+	searchScope        *ui.Signal[int]
 	reloadTimer        *time.Timer
 	pendingScroll      string
-	scroll             ui.ScrollState
+	scroll             *ui.ScrollState
 
 	anchorKey         string
 	preserveScroll    bool
@@ -120,6 +122,9 @@ func New(model *app.Model, callbacks Callbacks) *List {
 		callbacks:    callbacks,
 		panePercent:  snapshot.ListPercent,
 		query:        query,
+		search:       ui.NewSignal(""),
+		searchScope:  ui.NewSignal(0),
+		scroll:       ui.NewScrollState(),
 		thumbs:       make(map[string]postThumb),
 		loadingThumb: make(map[string]bool),
 	}
@@ -140,9 +145,9 @@ func (l *List) SetInvalidate(invalidate func()) {
 }
 
 // Theme returns the theme used by the article list and splitter.
-func (l *List) Theme(c *ui.Context) *ui.Theme {
+func (l *List) Theme() *ui.Theme {
 	snapshot := l.model.Snapshot()
-	return guitheme.PostTheme(c, snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
+	return guitheme.PostTheme(snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
 }
 
 // SyncLayout copies the mirrored list layout into its splitter.
@@ -175,22 +180,23 @@ func (l *List) SavePanePercent() {
 }
 
 // View builds the article list content.
-func (l *List) View(c *ui.Context) {
+func (l *List) View() {
 	l.flushPending()
 	snapshot := l.model.Snapshot()
-	theme := guitheme.PostTheme(c, snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
+	theme := guitheme.PostTheme(snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
 	l.syncState(snapshot)
-	l.installShortcuts(c)
+	l.installShortcuts()
 
-	ui.Themed(c, theme).Fill().Children(func() {
-		ui.Column(c).Fill().Background(guitheme.NewPostPalette(*theme).Background).Children(func() {
-			l.drawHeader(c, theme, snapshot)
-			l.drawPosts(c, theme, snapshot)
+	ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		// TODO(mygo 1.0): .Background(guitheme.NewPostPalette(*theme).Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(guitheme.NewPostPalette(*theme).Background)).Children(func() {
+			l.drawHeader(theme, snapshot)
+			l.drawPosts(theme, snapshot)
 		})
 	})
 }
 
-func (l *List) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
+func (l *List) drawHeader(theme *ui.Theme, snapshot app.Snapshot) {
 	title := "聚合源"
 	tagged := snapshot.CurrentTagID != 0
 	if tagged {
@@ -211,31 +217,34 @@ func (l *List) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot)
 	}
 	palette := guitheme.NewPostPalette(*theme)
 
-	ui.Column(c).FillWidth().Padding(l.scaled(theme, 8), l.scaled(theme, 12)).Children(func() {
-		ui.Text(c, title).
-			FontSize(l.scaled(theme, 14)).
-			FixedLineHeight(l.scaled(theme, 20)).
-			FontWeight(600).
-			SingleLine().
-			Ellipsis("…")
-		ui.Row(c).Margin(l.scaled(theme, 4), 0, 0, 0).Wrap().
-			GapX(l.scaled(theme, 4)).GapY(l.scaled(theme, 4)).
-			AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(l.scaled(theme, 6)).Children(func() {
-				ui.Text(c, strconv.Itoa(l.total)+" 篇").
-					FontSize(l.scaled(theme, 11)).
-					FixedLineHeight(l.scaled(theme, 15)).
-					FontFeatures("tnum").
-					TextColor(palette.TextMuted)
-				ui.Box(c).Width(1).Height(l.scaled(theme, 12)).Background(palette.Border)
-				l.badge(c, theme, strconv.Itoa(currentUnread(snapshot))+" 未读", palette.Secondary, palette.SecondaryForeground)
+	// TODO(mygo 1.0): .Padding(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Width(s.Fill), s.Padding(l.scaled(theme, 8), l.scaled(theme, 12))).Children(func() {
+		// TODO(mygo 1.0): .FontSize(l.scaled(theme, 14)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .FixedLineHeight(l.scaled(theme, 20)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(title).
+			Style(s.FontSize(l.scaled(theme, 14)), s.FixedLineHeight(l.scaled(theme, 20)), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"))
+		// TODO(mygo 1.0): .Margin(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .GapX(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.GapX(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .GapY(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.GapY(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(s.Margin(l.scaled(theme, 4), 0, 0, 0), s.Wrap(true), s.GapX(l.scaled(theme, 4)), s.GapY(l.scaled(theme, 4)), s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): .Gap(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Gap(l.scaled(theme, 6))).Children(func() {
+				// TODO(mygo 1.0): .FontSize(l.scaled(theme, 11)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .FixedLineHeight(l.scaled(theme, 15)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .TextColor(palette.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(strconv.Itoa(l.total)+" 篇").
+					Style(s.FontSize(l.scaled(theme, 11)), s.FixedLineHeight(l.scaled(theme, 15)), s.FontFeatures("tnum"), s.TextColor(palette.TextMuted))
+				// TODO(mygo 1.0): .Height(l.scaled(theme, 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(palette.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Width(1), s.Height(l.scaled(theme, 12)), s.Background(palette.Border))
+				l.badge(theme, strconv.Itoa(currentUnread(snapshot))+" 未读", palette.Secondary, palette.SecondaryForeground)
 			})
 
 			searchLabel := "搜索文章"
 			if l.searchOpen {
 				searchLabel = "关闭搜索"
 			}
-			l.iconButton(c, theme, appicon.Search, searchLabel, l.searchOpen, func() {
+			l.iconButton(theme, appicon.Search, searchLabel, l.searchOpen, func() {
 				l.setSearchOpen(!l.searchOpen)
 			})
 			sortIcon := appicon.SortDescending
@@ -244,18 +253,19 @@ func (l *List) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot)
 				sortIcon = appicon.SortAscending
 				sortLabel = "按时间降序排列"
 			}
-			l.iconButton(c, theme, sortIcon, sortLabel, false, func() {
+			l.iconButton(theme, sortIcon, sortLabel, false, func() {
 				l.setSortOrder()
 			})
-			ui.Row(c).AlignItems(ui.Center).Gap(l.scaled(theme, 4)).Children(func() {
+			// TODO(mygo 1.0): .Gap(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(s.Align(s.Center), s.Gap(l.scaled(theme, 4))).Children(func() {
 				unreadLabel := "只看未读"
 				if !l.query.UnreadOnly {
 					unreadLabel = "显示全部"
 				}
-				l.iconButton(c, theme, appicon.Mail, unreadLabel, !l.query.UnreadOnly, func() {
+				l.iconButton(theme, appicon.Mail, unreadLabel, !l.query.UnreadOnly, func() {
 					l.setUnreadOnly(!l.query.UnreadOnly)
 				})
-				l.iconButton(c, theme, appicon.Star, "只看星标", l.query.StarredOnly, func() {
+				l.iconButton(theme, appicon.Star, "只看星标", l.query.StarredOnly, func() {
 					l.setStarredOnly(!l.query.StarredOnly)
 				})
 			})
@@ -263,74 +273,73 @@ func (l *List) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot)
 			// the core has no tag-scoped variant, so the tag view leaves the
 			// button out rather than clearing every feed's unread.
 			if !tagged {
-				l.iconButton(c, theme, appicon.CheckAll, "全部标记为已读", false, func() {
+				l.iconButton(theme, appicon.CheckAll, "全部标记为已读", false, func() {
 					l.markAllRead(snapshot.CurrentFeedID)
 				})
 			}
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if l.searchOpen {
 			// The post theme makes the control surfaces transparent for
 			// the list; the segmented control needs the standard surfaces
 			// to read as a control, as in the settings window.
-			base := guitheme.New(c, guitheme.Appearance{Theme: snapshot.Theme, FontSize: snapshot.FontSize, FontFamily: snapshot.UIFontFamily})
+			base := guitheme.New(guitheme.Appearance{Theme: snapshot.Theme, FontSize: snapshot.FontSize, FontFamily: snapshot.UIFontFamily})
 			base.FontSize = theme.FontSize
-			ui.Themed(c, base).Children(func() {
-				scope := ui.Segmented(c, &l.searchScope, "标题", "全文").
+			ui.Themed(base).Children(func() {
+				// TODO(mygo1.0 S2): the signal only follows the user's flips; S2 mirrors the model's scope back into it
+				scope := ui.Segmented(l.searchScope, "标题", "全文").
 					Label("搜索范围").
-					Margin(l.scaled(theme, 6), 0, 0, 0)
-				if scope.Changed() {
-					l.setSearchScope(l.searchScope)
-				}
+					Style(s.Margin(l.scaled(theme, 6), 0, 0, 0))
+				scope.OnChange(func() { l.setSearchScope(l.searchScope.Peek()) })
 			})
 			inputLabel := "搜索文章标题"
 			placeholder := "搜索标题"
-			if l.searchScope == 1 {
+			if l.searchScope.Peek() == 1 {
 				inputLabel = "搜索文章全文"
 				placeholder = "搜索全文"
 			}
-			ui.TextInput(c, &l.search).
-				Margin(l.scaled(theme, 6), 0, 0, 0).
-				Height(l.scaled(theme, 28)).
-				Radius(l.scaled(theme, 6)).
-				Padding(l.scaled(theme, 2), l.scaled(theme, 8)).
-				FontSize(l.scaled(theme, 12)).
-				FixedLineHeight(l.scaled(theme, 16)).
-				Label(inputLabel).
+			// TODO(mygo1.0 S2): draft stays one-shot here; S2 moves the search draft onto the reactive query
+			ui.TextInput(l.search).
 				Placeholder(placeholder).
-				PlaceholderColor(palette.TextMuted).
-				AutoFocus().
-				OnChange(func() { l.setSearch(l.search) })
+				OnChange(func() { l.setSearch(l.search.Peek()) }).Style(s.Margin(l.scaled(theme, 6), 0, 0, 0), s.Height(l.scaled(theme, 28)), s.Radius(l.scaled(theme, 6)), s.Padding(l.scaled(theme, 2), l.scaled(theme, 8)), s.FontSize(l.scaled(theme, 12)), s.FixedLineHeight(l.scaled(theme, 16)), s.PlaceholderColor(palette.TextMuted)).Label(inputLabel).
+				AutoFocus()
+
 		}
 	})
-	ui.Box(c).FillWidth().Height(1).Background(palette.Border)
+	// TODO(mygo 1.0): .Background(palette.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(palette.Border))
 }
 
-func (l *List) drawPosts(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
-	scrollEl := ui.Scroll(c).Grow(1).TrackScroll(&l.scroll).Padding(l.scaled(theme, 8), l.scaled(theme, 8))
+func (l *List) drawPosts(theme *ui.Theme, snapshot app.Snapshot) {
+	// TODO(mygo 1.0): .Padding(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	scrollEl := ui.ScrollView().Style(s.Grow(1), s.Padding(l.scaled(theme, 8), l.scaled(theme, 8))).TrackScroll(l.scroll)
 	viewport := scrollEl.Bounds()
 	anchorKey := ""
 	scrollEl.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if l.loading && len(l.posts) == 0 {
-			ui.Column(c).FillWidth().Gap(l.scaled(theme, 8)).Children(func() {
+			// TODO(mygo 1.0): .Gap(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaled(theme, 8))).Children(func() {
 				for range 5 {
-					l.drawSkeletonRow(c, theme)
+					l.drawSkeletonRow(theme)
 				}
 			})
 			return
 		}
 
 		if len(l.posts) == 0 {
-			l.drawEmpty(c, theme)
+			l.drawEmpty(theme)
 			return
 		}
 
-		ui.Column(c).FillWidth().Gap(l.scaled(theme, 4)).Children(func() {
+		// TODO(mygo 1.0): .Gap(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaled(theme, 4))).Children(func() {
 			for _, post := range l.posts {
-				l.drawPost(c, theme, snapshot, post, viewport, &anchorKey)
+				l.drawPost(theme, snapshot, post, viewport, &anchorKey)
 			}
 			if l.matchCount() < l.total {
-				l.drawLoadMore(c, theme)
+				l.drawLoadMore(theme)
 			}
 		})
 	})
@@ -348,23 +357,24 @@ func (l *List) autoLoadMore(theme *ui.Theme) {
 	loading := l.loading
 	hasMore := l.matchCount() < l.total
 	threshold := l.scaled(theme, 72)
-	nearBottom := l.scroll.MaxY > 0 && l.scroll.Y >= l.scroll.MaxY-threshold
+	nearBottom := l.scroll.MaxY() > 0 && l.scroll.Y() >= l.scroll.MaxY()-threshold
 	if !loading && hasMore && nearBottom {
 		l.loadMore()
 	}
 }
 
-func (l *List) drawPost(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, post app.PostSummary, viewport ui.Rect, frameAnchor *string) {
+func (l *List) drawPost(theme *ui.Theme, snapshot app.Snapshot, post app.PostSummary, viewport ui.Rect, frameAnchor *string) {
 	palette := guitheme.NewPostPalette(*theme)
 	rowKey := postRowKey(post)
 	selected := snapshot.CurrentPost.FeedID == post.FeedID && snapshot.CurrentPost.GUID == post.GUID
 
-	row := ui.ButtonBase(c).Key(rowKey).
-		FillWidth().
-		Padding(l.scaled(theme, 8), l.scaled(theme, 10)).
-		Radius(l.scaled(theme, 6)).
-		Background(postRowBackground(palette, selected)).
-		Transition(ui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+	// TODO(mygo 1.0): .Padding(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Radius(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(postRowBackground(palette, selected)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	row := ui.ButtonBase().Key(rowKey).
+		Style(s.Width(s.Fill), s.Padding(l.scaled(theme, 8), l.scaled(theme, 10)), s.Radius(l.scaled(theme, 6)), s.Background(postRowBackground(palette, selected)),
+			s.Hover(s.Background(palette.Accent.Alpha(0.6))), s.Pressed(s.Scale(0.98)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).
 		Label(post.Title)
 	bounds := row.Bounds()
 	if *frameAnchor == "" {
@@ -372,121 +382,107 @@ func (l *List) drawPost(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, p
 			*frameAnchor = rowKey
 		}
 	}
-	hovered := row.Hovered()
-	if hovered {
-		row.Background(palette.Accent.Alpha(0.6))
-	} else {
-		row.Background(postRowBackground(palette, selected))
-	}
-	if row.Pressed() {
-		row.Scale(0.98, 0.98)
-	}
 	side := (bounds.H - 2*l.scaled(theme, 8)) * thumbRatio
 	thumb, showThumb := l.thumbFor(post, side)
 	row.Children(func() {
-		ui.Row(c).FillWidth().Gap(l.scaled(theme, 10)).Children(func() {
-			ui.Column(c).Grow(1).Children(func() {
-				title := ui.Text(c, post.Title).
-					FontSize(l.scaled(theme, 13)).
-					LineHeight(1.375).
-					MaxLines(2).
-					Ellipsis("…").
-					Wrap()
+		// TODO(mygo 1.0): .Gap(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(l.scaled(theme, 10))).Children(func() {
+			ui.Column().Style(s.Grow(1)).Children(func() {
+				titleStyle := []s.Attr{s.FontSize(l.scaled(theme, 13)), s.LineHeight(1.375), s.MaxLines(2), s.Ellipsis("…")}
 				if post.Read {
-					title.TextColor(palette.TextMuted)
+					titleStyle = append(titleStyle, s.TextColor(palette.TextMuted))
 				} else {
-					title.FontWeight(600)
+					titleStyle = append(titleStyle, s.FontWeight(600))
 				}
+				ui.Text(post.Title).Style(titleStyle...)
 
 				if post.Summary != "" {
-					ui.Text(c, post.Summary).
-						Margin(l.scaled(theme, 4), 0, 0, 0).
-						FontSize(l.scaled(theme, 11)).
-						LineHeight(1.625).
-						MaxLines(2).
-						Ellipsis("…").
-						Wrap().
-						TextColor(palette.TextMuted)
+					// TODO(mygo 1.0): .Margin(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .FontSize(l.scaled(theme, 11)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .TextColor(palette.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(post.Summary).
+						Style(s.Margin(l.scaled(theme, 4), 0, 0, 0), s.FontSize(l.scaled(theme, 11)), s.LineHeight(1.625), s.MaxLines(2), s.Ellipsis("…"), s.TextColor(palette.TextMuted))
 				}
 
-				ui.Row(c).Margin(l.scaled(theme, 6), 0, 0, 0).AlignItems(ui.Center).
-					Gap(l.scaled(theme, 3)).Children(func() {
+				// TODO(mygo 1.0): .Margin(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Gap(l.scaled(theme, 3)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Style(s.Margin(l.scaled(theme, 6), 0, 0, 0), s.Align(s.Center), s.Gap(l.scaled(theme, 3))).Children(func() {
 					if !post.Read {
-						ui.Box(c).Shrink(0).
-							Size(l.scaled(theme, 6), l.scaled(theme, 6)).
-							Radius(l.scaled(theme, 3)).
-							Background(palette.Primary)
+						// TODO(mygo 1.0): .Size(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Radius(l.scaled(theme, 3)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Background(palette.Primary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Style(s.NoShrink(true), s.Width(l.scaled(theme, 6)), s.Height(l.scaled(theme, 6)), s.Radius(l.scaled(theme, 3)), s.Background(palette.Primary))
 					}
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for index, item := range postMetaItems(snapshot, post) {
 						if index > 0 {
-							ui.Text(c, "·").
-								FontSize(l.scaled(theme, 10)).
-								SingleLine().
-								TextColor(palette.TextMuted)
+							// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							// TODO(mygo 1.0): .TextColor(palette.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text("·").
+								Style(s.FontSize(l.scaled(theme, 10)), s.SingleLine(true), s.TextColor(palette.TextMuted))
 						}
-						text := l.metaText(c, theme, item.value).SingleLine()
+						metaStyle := []s.Attr{s.SingleLine(true)}
 						if item.maxWidth > 0 {
-							text = text.MaxWidth(l.scaled(theme, item.maxWidth))
+							metaStyle = append(metaStyle, s.MaxWidth(l.scaled(theme, item.maxWidth)))
 						}
 						if item.shrink {
-							text = text.Shrink(1)
+							metaStyle = append(metaStyle, s.Shrink(1))
 						}
-						text.Ellipsis("…")
+						metaStyle = append(metaStyle, s.Ellipsis("…"))
+						l.metaText(theme, item.value).Style(metaStyle...)
 					}
 				})
 				if len(post.Tags) > 0 {
-					l.drawTagChips(c, theme, post.Tags)
+					l.drawTagChips(theme, post.Tags)
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if showThumb {
-				ui.Image(c, thumb.source).
-					Size(side, side).
-					Fit(ui.Cover).
-					Radius(l.scaled(theme, 6)).
-					AlignSelf(ui.Center).
-					Shrink(0)
+				// TODO(mygo 1.0): .Size(side) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Radius(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Image(func() ui.ImageSource { return thumb.source }).
+					Fit(ui.Cover).Style(s.Width(side), s.Height(side), s.Radius(l.scaled(theme, 6)), s.AlignSelf(s.Center), s.NoShrink(true))
 			}
 		})
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		selected := post
 		l.runAsync(func() {
 			snapshot := l.model.Snapshot()
 			l.callbacks.Select(selected, l.directionFor(snapshot.CurrentPost, selected))
 		})
-	}
+	})
 	row.ContextMenu(func(menu *ui.Menu) {
 		readLabel := "标记为已读"
 		if post.Read {
 			readLabel = "标记为未读"
 		}
-		if menu.Item(readLabel).Chosen() {
+		menu.Item(readLabel).OnClick(func() {
 			l.toggleRead(post)
-		}
+		})
 		starLabel := "加星标"
 		if post.Starred {
 			starLabel = "取消星标"
 		}
-		if menu.Item(starLabel).Chosen() {
+		menu.Item(starLabel).OnClick(func() {
 			l.toggleStar(post)
-		}
+		})
 		menu.Separator()
-		if menu.Item("复制链接").Disabled(post.URL == "").Chosen() {
+		menu.Item("复制链接").Disabled(post.URL == "").OnClick(func() {
 			l.copyLink(post)
-		}
-		if menu.Item("浏览器打开").Disabled(post.URL == "").Chosen() {
+		})
+		menu.Item("浏览器打开").Disabled(post.URL == "").OnClick(func() {
 			l.openOriginal(post)
-		}
+		})
 	})
 	l.scrollPending(rowKey, row)
 }
 
-func (l *List) metaText(c *ui.Context, theme *ui.Theme, value string) ui.Element {
-	return ui.Text(c, value).
-		FontSize(l.scaled(theme, 10)).
-		SingleLine().
-		TextColor(guitheme.NewPostPalette(*theme).TextMuted).
-		FontFeatures("tnum")
+func (l *List) metaText(theme *ui.Theme, value string) ui.Element {
+	// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .TextColor(guitheme.NewPostPalette(*theme).TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Text(value).
+		Style(s.FontSize(l.scaled(theme, 10)), s.SingleLine(true), s.TextColor(guitheme.NewPostPalette(*theme).TextMuted), s.FontFeatures("tnum"))
 }
 
 // maxTagChips bounds the chips a list row shows; the rest collapse into a
@@ -495,28 +491,27 @@ const maxTagChips = 3
 
 // drawTagChips draws the row's tag chips as low-saturation capsules under
 // the meta line. A post without tags draws no chips line at all.
-func (l *List) drawTagChips(c *ui.Context, theme *ui.Theme, tags []app.TagRef) {
-	ui.Row(c).Margin(l.scaled(theme, 4), 0, 0, 0).AlignItems(ui.Center).
-		Gap(l.scaled(theme, 4)).Children(func() {
+func (l *List) drawTagChips(theme *ui.Theme, tags []app.TagRef) {
+	// TODO(mygo 1.0): .Margin(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Gap(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Style(s.Margin(l.scaled(theme, 4), 0, 0, 0), s.Align(s.Center), s.Gap(l.scaled(theme, 4))).Children(func() {
 		for index, tag := range tags {
 			if index >= maxTagChips {
-				ui.Text(c, "+"+strconv.Itoa(len(tags)-maxTagChips)).
-					FontSize(l.scaled(theme, 10)).
-					SingleLine().
-					FontFeatures("tnum").
-					TextColor(guitheme.NewPostPalette(*theme).TextMuted)
+				// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .TextColor(guitheme.NewPostPalette(*theme).TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("+"+strconv.Itoa(len(tags)-maxTagChips)).
+					Style(s.FontSize(l.scaled(theme, 10)), s.SingleLine(true), s.FontFeatures("tnum"), s.TextColor(guitheme.NewPostPalette(*theme).TextMuted))
 				break
 			}
 			colors := guitheme.TagChipColors(*theme, tag.Color)
-			ui.Row(c).AlignItems(ui.Center).
-				Padding(l.scaled(theme, 2), l.scaled(theme, 6)).
-				Radius(l.scaled(theme, 7)).
-				Background(colors.Background).Children(func() {
-				ui.Text(c, tag.Name).
-					FontSize(l.scaled(theme, 10)).
-					SingleLine().
-					Ellipsis("…").
-					TextColor(colors.Foreground)
+			// TODO(mygo 1.0): .Padding(l.scaled(theme, 2)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Radius(l.scaled(theme, 7)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(colors.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(s.Align(s.Center), s.Padding(l.scaled(theme, 2), l.scaled(theme, 6)), s.Radius(l.scaled(theme, 7)), s.Background(colors.Background)).Children(func() {
+				// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .TextColor(colors.Foreground) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(tag.Name).
+					Style(s.FontSize(l.scaled(theme, 10)), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(colors.Foreground))
 			})
 		}
 	})
@@ -605,21 +600,23 @@ func (l *List) scrollPending(rowKey string, row ui.Element) {
 		l.pendingScroll = ""
 	}
 	if pending {
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 	}
 }
 
-func (l *List) installShortcuts(c *ui.Context) {
-	c.After(timeRefresh)
+func (l *List) installShortcuts() {
+	c := ui.Current()
+	// TODO(mygo1.0 S2): the relative-time refresh needs a real timer channel; S2 re-wires it onto a signal-driven repaint
+	c.After(timeRefresh, l.redraw)
 	if c.FocusTakesText() {
 		return
 	}
-	c.OnWindowShortcut(0, ui.KeyJ, func() { l.SelectNeighbour(1, false) })
-	c.OnWindowShortcut(0, ui.KeyK, func() { l.SelectNeighbour(-1, false) })
-	c.OnWindowShortcut(0, ui.KeyN, func() { l.SelectNeighbour(1, true) })
-	c.OnWindowShortcut(0, ui.KeyP, func() { l.SelectNeighbour(-1, true) })
-	c.OnWindowShortcut(0, ui.KeyEnter, l.activateSelection)
-	c.OnWindowShortcut(0, ui.KeyS, l.toggleSelectedStar)
+	ui.Shortcut(0, ui.KeyJ, func() { l.SelectNeighbour(1, false) })
+	ui.Shortcut(0, ui.KeyK, func() { l.SelectNeighbour(-1, false) })
+	ui.Shortcut(0, ui.KeyN, func() { l.SelectNeighbour(1, true) })
+	ui.Shortcut(0, ui.KeyP, func() { l.SelectNeighbour(-1, true) })
+	ui.Shortcut(0, ui.KeyEnter, l.activateSelection)
+	ui.Shortcut(0, ui.KeyS, l.toggleSelectedStar)
 }
 
 // directionFor reports where post sits relative to the current selection in
@@ -746,49 +743,48 @@ func (l *List) toggleSelectedStar() {
 	}
 }
 
-func (l *List) drawLoadMore(c *ui.Context, theme *ui.Theme) {
+func (l *List) drawLoadMore(theme *ui.Theme) {
 	palette := guitheme.NewPostPalette(*theme)
 	label := fmt.Sprintf("加载更多（还有 %d 篇）", l.total-l.matchCount())
 	if l.loading {
 		label = "加载中…"
 	}
-	button := ui.ButtonBase(c).Margin(l.scaled(theme, 4), 0, 0, 0).FillWidth().
-		Height(l.scaled(theme, 36)).
-		Padding(0, l.scaled(theme, 12)).
-		Radius(l.scaled(theme, 6)).
+	// TODO(mygo 1.0): .Margin(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Height(l.scaled(theme, 36)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Padding(l.scaled(theme, 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Radius(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	button := ui.ButtonBase().Style(s.Margin(l.scaled(theme, 4), 0, 0, 0), s.Width(s.Fill), s.Height(l.scaled(theme, 36)), s.Padding(0, l.scaled(theme, 12)), s.Radius(l.scaled(theme, 6)),
+		s.Hover(s.Background(palette.Accent), s.TextColor(palette.AccentForeground))).
 		Label(label)
-	hovered := button.Hovered()
-	if hovered && !l.loading {
-		button.Background(palette.Accent)
-	}
 	foreground := palette.TextMuted
-	if hovered && !l.loading {
-		foreground = palette.AccentForeground
-	}
 	if l.loading {
-		button.Opacity(0.5)
+		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+		button.Style(ui.LiveOpacity(0.5))
 	}
 	button.Children(func() {
-		ui.Row(c).Center().Gap(l.scaled(theme, 8)).Children(func() {
+		// TODO(mygo 1.0): .Gap(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(l.scaled(theme, 8))).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if l.loading {
-				ui.Spinner(c).
-					Size(l.scaled(theme, 14), l.scaled(theme, 14)).
-					TextColor(foreground)
+				// TODO(mygo 1.0): .Size(l.scaled(theme, 14)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .TextColor(foreground) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Spinner().
+					Style(s.Width(l.scaled(theme, 14)), s.Height(l.scaled(theme, 14)), s.TextColor(foreground))
 			}
-			ui.Text(c, label).
-				FontSize(l.scaled(theme, 12)).
-				FixedLineHeight(l.scaled(theme, 16)).
-				FontWeight(500).
-				TextColor(foreground)
+			// TODO(mygo 1.0): .FontSize(l.scaled(theme, 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .FixedLineHeight(l.scaled(theme, 16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .TextColor(foreground) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(label).
+				Style(s.FontSize(l.scaled(theme, 12)), s.FixedLineHeight(l.scaled(theme, 16)), s.FontWeight(500), s.TextColor(foreground))
 		})
 	})
 	button.Disabled(l.loading)
-	if button.Clicked() {
+	button.OnClick(func() {
 		l.loadMore()
-	}
+	})
 }
 
-func (l *List) drawEmpty(c *ui.Context, theme *ui.Theme) {
+func (l *List) drawEmpty(theme *ui.Theme) {
 	palette := guitheme.NewPostPalette(*theme)
 	filtered := l.query.UnreadOnly || l.query.StarredOnly
 	title := "暂时没有文章"
@@ -797,43 +793,52 @@ func (l *List) drawEmpty(c *ui.Context, theme *ui.Theme) {
 		title = "没有符合条件的文章"
 		hint = "关掉筛选，或者刷新这个订阅源。"
 	}
-	ui.Column(c).Fill().Center().Gap(l.scaled(theme, 8)).
-		Padding(l.scaled(theme, 40), l.scaled(theme, 24)).Children(func() {
-		ui.Icon(c, appicon.File).
-			Size(l.scaled(theme, 36), l.scaled(theme, 36)).
-			TextColor(palette.TextMuted.Alpha(0.4))
-		ui.Text(c, title).
-			FontSize(l.scaled(theme, 14)).
-			FixedLineHeight(l.scaled(theme, 20)).
-			TextColor(palette.TextMuted)
-		ui.Text(c, hint).
-			MaxWidth(l.scaled(theme, 224)).
-			FontSize(l.scaled(theme, 12)).
-			LineHeight(1.625).
-			TextColor(palette.TextMuted.Alpha(0.7)).
-			TextAlign(ui.Center)
+	// TODO(mygo 1.0): .Gap(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Padding(l.scaled(theme, 40)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(l.scaled(theme, 8)), s.Padding(l.scaled(theme, 40), l.scaled(theme, 24))).Children(func() {
+		// TODO(mygo 1.0): .Size(l.scaled(theme, 36)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(palette.TextMuted.Alpha(0.4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(appicon.File).
+			Style(s.Width(l.scaled(theme, 36)), s.Height(l.scaled(theme, 36)), s.TextColor(palette.TextMuted.Alpha(0.4)))
+		// TODO(mygo 1.0): .FontSize(l.scaled(theme, 14)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .FixedLineHeight(l.scaled(theme, 20)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(palette.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(title).
+			Style(s.FontSize(l.scaled(theme, 14)), s.FixedLineHeight(l.scaled(theme, 20)), s.TextColor(palette.TextMuted))
+		// TODO(mygo 1.0): .MaxWidth(l.scaled(theme, 224)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .FontSize(l.scaled(theme, 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(palette.TextMuted.Alpha(0.7)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(hint).
+			Style(s.MaxWidth(l.scaled(theme, 224)), s.FontSize(l.scaled(theme, 12)), s.LineHeight(1.625), s.TextColor(palette.TextMuted.Alpha(0.7)), s.TextAlign(s.Center))
 	})
 }
 
-func (l *List) drawSkeletonRow(c *ui.Context, theme *ui.Theme) {
+func (l *List) drawSkeletonRow(theme *ui.Theme) {
 	palette := guitheme.NewPostPalette(*theme)
-	ui.Column(c).FillWidth().Gap(l.scaled(theme, 8)).
-		Padding(l.scaled(theme, 8), l.scaled(theme, 10)).Children(func() {
-		ui.Box(c).Height(l.scaled(theme, 14)).WidthPercent(75.0).Background(palette.Primary.Alpha(0.1))
-		ui.Box(c).Height(l.scaled(theme, 10)).FillWidth().Background(palette.Primary.Alpha(0.1))
-		ui.Box(c).Height(l.scaled(theme, 10)).WidthPercent(83.0).Background(palette.Primary.Alpha(0.1))
+	// TODO(mygo 1.0): .Gap(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Padding(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaled(theme, 8)), s.Padding(l.scaled(theme, 8), l.scaled(theme, 10))).Children(func() {
+		// TODO(mygo 1.0): .Height(l.scaled(theme, 14)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(palette.Primary.Alpha(0.1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Height(l.scaled(theme, 14)), s.Width(s.Percent(75.0)), s.Background(palette.Primary.Alpha(0.1)))
+		// TODO(mygo 1.0): .Height(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(palette.Primary.Alpha(0.1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Height(l.scaled(theme, 10)), s.Width(s.Fill), s.Background(palette.Primary.Alpha(0.1)))
+		// TODO(mygo 1.0): .Height(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(palette.Primary.Alpha(0.1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Height(l.scaled(theme, 10)), s.Width(s.Percent(83.0)), s.Background(palette.Primary.Alpha(0.1)))
 	})
 }
 
 func (l *List) iconButton(
-	c *ui.Context,
+
 	theme *ui.Theme,
 	icon *ui.SVG,
 	label string,
 	active bool,
 	action func(),
 ) {
-	widget.IconButton(c, guitheme.PostIconButtonColors(guitheme.NewPostPalette(*theme)), widget.IconButtonOptions{
+	widget.IconButton(guitheme.PostIconButtonColors(guitheme.NewPostPalette(*theme)), widget.IconButtonOptions{
 		Icon:     icon,
 		Label:    label,
 		Size:     l.scaled(theme, 28),
@@ -845,17 +850,14 @@ func (l *List) iconButton(
 	})
 }
 
-func (l *List) badge(c *ui.Context, theme *ui.Theme, label string, background, foreground ui.Color) {
-	ui.Row(c).
-		Height(l.scaled(theme, 16)).
-		Padding(0, l.scaled(theme, 6)).
-		Radius(999).Background(background).Children(func() {
-		ui.Text(c, label).
-			FontSize(l.scaled(theme, 10)).
-			FontWeight(500).
-			FontFeatures("tnum").
-			SingleLine().
-			TextColor(foreground)
+func (l *List) badge(theme *ui.Theme, label string, background, foreground s.Color) {
+	// TODO(mygo 1.0): .Height(l.scaled(theme, 16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Padding(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().
+		Style(s.Height(l.scaled(theme, 16)), s.Padding(0, l.scaled(theme, 6)), s.Radius(999), s.Background(background)).Children(func() {
+		// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(label).
+			Style(s.FontSize(l.scaled(theme, 10)), s.FontWeight(500), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(foreground))
 	})
 }
 
@@ -958,7 +960,7 @@ func (l *List) setStarredOnly(active bool) {
 func (l *List) setSearchOpen(open bool) {
 	l.searchOpen = open
 	if !open {
-		l.search = ""
+		l.search.Set("")
 		l.query.Search = ""
 		if l.searchTimer != nil {
 			l.searchTimer.Stop()
@@ -969,7 +971,7 @@ func (l *List) setSearchOpen(open bool) {
 }
 
 func (l *List) setSearchScope(scope int) {
-	l.searchScope = scope
+	l.searchScope.Set(scope)
 	l.query.SearchScope = app.SearchScopeTitle
 	if scope == 1 {
 		l.query.SearchScope = app.SearchScopeFulltext
@@ -983,14 +985,14 @@ func (l *List) setSearch(value string) {
 	}
 	query := strings.TrimSpace(value)
 	if query == "" {
-		l.search = query
+		l.search.Set(query)
 		l.query.Search = query
 		l.redraw()
 		return
 	}
 	l.searchTimer = time.AfterFunc(searchDelay, func() {
 		l.submit(func() {
-			l.search = query
+			l.search.Set(query)
 			l.query.Search = query
 			l.searchTimer = nil
 		})
@@ -1130,7 +1132,7 @@ func (l *List) requestReload(preserve bool) {
 	if preserve {
 		l.preserveScroll = true
 		l.pendingRestoreKey = l.anchorKey
-		l.pendingRestoreY = l.scroll.Y
+		l.pendingRestoreY = l.scroll.Y()
 		if count := l.matchCount(); count > pageSize {
 			l.reloadLimit = count
 		}
@@ -1166,7 +1168,7 @@ func (l *List) applyScrollRestore() {
 		}
 		return
 	}
-	l.scroll.Y = l.pendingRestoreY
+	l.scroll.ScrollTo(l.scroll.X(), l.pendingRestoreY)
 }
 
 // scheduleReload arms the one-shot debounce that coalesces bursts of
@@ -1235,7 +1237,7 @@ func (l *List) scaled(theme *ui.Theme, size float32) float32 {
 	return size * theme.FontSize / textSize
 }
 
-func postRowBackground(palette guitheme.PostPalette, selected bool) ui.Color {
+func postRowBackground(palette guitheme.PostPalette, selected bool) s.Color {
 	if selected {
 		return palette.Accent
 	}

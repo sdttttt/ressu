@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/sdttttt/ressu/core/app"
@@ -107,7 +108,7 @@ func open(
 		Parent:          parent,
 		StateKey:        "add-tag",
 		BackgroundColor: "light-dark(#ffffff, #101012)",
-		Content:         ui.View(func(c *ui.Context) { view.draw(c) }),
+		Content:         ui.View(func() { view.draw() }),
 	}
 	window := appwindow.New(parent, options)
 	view.window = window
@@ -131,10 +132,10 @@ type addTagView struct {
 	callbacks    Callbacks
 	prefs        app.Prefs
 	window       *mygo.Window
-	name         string
-	keywords     string // comma separated draft
-	color        string // palette keyword chosen by hand, "" while unchosen
-	colorTouched bool   // whether a palette swatch was picked by hand
+	name         ui.Signal[string]
+	keywords     ui.Signal[string] // comma separated draft
+	color        string            // palette keyword chosen by hand, "" while unchosen
+	colorTouched bool              // whether a palette swatch was picked by hand
 	postRef      app.PostRef
 	attached     bool
 	pending      bool
@@ -144,8 +145,8 @@ type addTagView struct {
 // applyDraft fills the form, resetting any state left over from a previous
 // draft.
 func (s *addTagView) applyDraft(name string, keywords string, postRef app.PostRef, attached bool) {
-	s.name = name
-	s.keywords = keywords
+	s.name.Set(name)
+	s.keywords.Set(keywords)
 	s.postRef = postRef
 	s.attached = attached
 	s.color = ""
@@ -155,24 +156,24 @@ func (s *addTagView) applyDraft(name string, keywords string, postRef app.PostRe
 }
 
 // draw renders one frame of the tag form.
-func (s *addTagView) draw(c *ui.Context) {
-	theme := guitheme.New(c, guitheme.Appearance{Theme: s.prefs.Theme, FontSize: s.prefs.FontSize, FontFamily: s.prefs.UIFontFamily})
+func (s *addTagView) draw() {
+	theme := guitheme.New(guitheme.Appearance{Theme: s.prefs.Theme, FontSize: s.prefs.FontSize, FontFamily: s.prefs.UIFontFamily})
 
-	ui.Themed(c, theme).Fill().Children(func() {
-		ui.Scroll(c).Grow(1).MinHeight(0).Padding(20, 24).Children(func() {
-			ui.Form(c, func() {
-				ui.Field(c, "标签名称", func() {
-					ui.TextInput(c, &s.name).Placeholder("例如：机器学习")
+	ui.Themed(theme).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(20, 24)).Children(func() {
+			ui.Form(func() {
+				ui.Field("标签名称", func() {
+					ui.TextInput(&s.name).Placeholder("例如：机器学习")
 				})
-				ui.Field(c, "关键词", func() {
-					ui.TextInput(c, &s.keywords).Placeholder("例如：AI, 大模型, LLM")
+				ui.Field("关键词", func() {
+					ui.TextInput(&s.keywords).Placeholder("例如：AI, 大模型, LLM")
 				}).Description("多个关键词用逗号分隔，命中即打标。")
-				ui.Field(c, "颜色", func() {
-					s.drawPalette(c, theme)
+				ui.Field("颜色", func() {
+					s.drawPalette(theme)
 				})
 			})
 
-			ui.Column(c).Padding(16, 0).Gap(8).Children(func() {
+			ui.Column().Style(style.Padding(16, 0), style.Gap(8)).Children(func() {
 				label := "创建标签"
 				if s.attached {
 					label = "创建并归类"
@@ -180,26 +181,30 @@ func (s *addTagView) draw(c *ui.Context) {
 				if s.pending {
 					label = "正在创建…"
 				}
-				if ui.Button(c, label).Disabled(s.pending || strings.TrimSpace(s.name) == "").Clicked() {
+				ui.Button(label).Disabled(s.pending || strings.TrimSpace(s.name.Get()) == "").OnClick(func() {
 					s.startCreate()
-				}
+				})
 			})
 		})
 
-		ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
-		ui.Row(c).Shrink(0).Padding(6, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+		// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Height(1), style.NoShrink(true), style.Background(theme.Border))
+		ui.Row().Style(style.NoShrink(true), style.Padding(6, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.err != "" {
-				ui.Text(c, s.err).TextColor(theme.Danger).Grow(1)
+				// TODO(mygo 1.0): .TextColor(theme.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(s.err).Style(style.TextColor(theme.Danger), style.Grow(1))
 			} else {
-				ui.Text(c, "关键词命中的文章会在刷新时自动打标").TextColor(theme.TextMuted).Grow(1)
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("关键词命中的文章会在刷新时自动打标").Style(style.TextColor(theme.TextMuted), style.Grow(1))
 			}
 		})
 	})
 }
 
 // drawPalette renders the color swatches of the tag palette.
-func (s *addTagView) drawPalette(c *ui.Context, theme *ui.Theme) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+func (s *addTagView) drawPalette(theme *ui.Theme) {
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 		for _, keyword := range app.TagPalette {
 			color, ok := guitheme.TagSwatch(keyword)
 			if !ok {
@@ -209,24 +214,23 @@ func (s *addTagView) drawPalette(c *ui.Context, theme *ui.Theme) {
 			if label == "" {
 				label = keyword
 			}
-			swatch := ui.ButtonBase(c).
+			swatch := ui.ButtonBase().
 				Key("tag-color-"+keyword).
-				Size(swatchSize, swatchSize).
-				Radius(swatchRadius).
+				Style(style.Width(swatchSize), style.Height(swatchSize), style.Radius(swatchRadius), style.Background(color)).
 				Label("颜色：" + label).
 				Tooltip(label)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if keyword == s.shownColor() {
 				swatch.Children(func() {
-					ui.Box(c).Size(swatchCoreSize, swatchCoreSize).
-						Radius(swatchCoreRadius).
-						Background(theme.Background)
+					// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Width(swatchCoreSize), style.Height(swatchCoreSize), style.Radius(swatchCoreRadius), style.Background(theme.Background))
 				})
 			}
-			swatch.Background(color)
-			if swatch.Clicked() {
+			// TODO(mygo 1.0): this handler changes s.color, s.colorTouched, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			swatch.OnClick(func() {
 				s.color = keyword
 				s.colorTouched = true
-			}
+			})
 		}
 	})
 }
@@ -237,17 +241,17 @@ func (s *addTagView) shownColor() string {
 	if s.colorTouched {
 		return s.color
 	}
-	return app.PaletteColorFor(strings.TrimSpace(s.name))
+	return app.PaletteColorFor(strings.TrimSpace(s.name.Get()))
 }
 
 // startCreate stores the draft as a tag, attaching it to the draft's post
 // when the window opened from a selection over one.
 func (s *addTagView) startCreate() {
-	name := strings.TrimSpace(s.name)
+	name := strings.TrimSpace(s.name.Get())
 	if name == "" || s.pending {
 		return
 	}
-	keywords := splitKeywords(s.keywords)
+	keywords := splitKeywords(s.keywords.Get())
 	color := ""
 	if s.colorTouched {
 		color = s.color
@@ -309,6 +313,7 @@ func (s *addTagView) fail(err error) {
 // invalidate requests a redraw when the window still exists.
 func (s *addTagView) invalidate() {
 	if window := s.window; window != nil && !window.IsDestroyed() {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		window.Invalidate()
 	}
 }

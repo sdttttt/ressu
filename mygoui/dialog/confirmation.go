@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	guitheme "github.com/sdttttt/ressu/mygoui/theme"
@@ -36,7 +37,9 @@ type confirmationResult struct {
 // queuedConfirmation is one pending confirmation and its completion signal.
 type queuedConfirmation struct {
 	ConfirmationRequest
-	open      bool
+	// open backs ui.Dialog in 1.0; the overlay closes itself by setting it
+	// to false on Escape or an outside press.
+	open      ui.Signal[bool]
 	completed bool
 	done      chan struct{}
 	result    confirmationResult
@@ -114,7 +117,7 @@ func (c *Confirmations) enqueue(confirmation *queuedConfirmation) {
 	defer c.mu.Unlock()
 	if c.active == nil && len(c.queued) == 0 {
 		c.active = confirmation
-		c.active.open = true
+		c.active.open.Set(true)
 		return
 	}
 	c.queued = append(c.queued, confirmation)
@@ -179,7 +182,7 @@ func (c *Confirmations) removeLocked(confirmation *queuedConfirmation) bool {
 // completeLocked publishes an answer and closes its completion signal.
 func (c *Confirmations) completeLocked(confirmation *queuedConfirmation, accepted bool, err error) {
 	confirmation.completed = true
-	confirmation.open = false
+	confirmation.open.Set(false)
 	confirmation.result = confirmationResult{accepted: accepted, err: err}
 	close(confirmation.done)
 }
@@ -192,7 +195,7 @@ func (c *Confirmations) activateNextLocked() {
 	}
 	c.active = c.queued[0]
 	c.queued = c.queued[1:]
-	c.active.open = true
+	c.active.open.Set(true)
 }
 
 // invalidate schedules the next confirmation frame.
@@ -201,55 +204,55 @@ func (c *Confirmations) invalidate() {
 	window := c.window
 	c.mu.Unlock()
 	if window != nil && !window.IsDestroyed() {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		window.Invalidate()
 	}
 }
 
 // Draw renders the active confirmation prompt.
-func (c *Confirmations) Draw(uiContext *ui.Context) {
+func (c *Confirmations) Draw() {
 	c.mu.Lock()
 	confirmation := c.active
 	c.mu.Unlock()
 	if confirmation == nil {
 		return
 	}
-	c.drawConfirmation(uiContext, confirmation)
+	c.drawConfirmation(confirmation)
 }
 
 // drawConfirmation renders one modal and completes its pending request.
-func (c *Confirmations) drawConfirmation(uiContext *ui.Context, confirmation *queuedConfirmation) {
-	theme := guitheme.New(uiContext, c.appearance())
+func (c *Confirmations) drawConfirmation(confirmation *queuedConfirmation) {
+	theme := guitheme.New(c.appearance())
 
-	ui.Themed(uiContext, theme).Children(func() {
-		modal := ui.Modal(uiContext, &confirmation.open, func() {
-			ui.Column(uiContext).Gap(14).MaxWidth(390).Children(func() {
-				ui.Column(uiContext).Gap(7).Children(func() {
-					ui.Text(uiContext, confirmation.Title).
-						FontSize(17).
-						Bold().
+	ui.Themed(theme).Children(func() {
+		ui.Dialog(&confirmation.open, func(panel ui.Element) {
+			panel.Role(ui.RoleAlertDialog).
+				Label(confirmation.Title).
+				Description(confirmation.Description)
+			ui.Column().Style(s.Gap(14), s.MaxWidth(390)).Children(func() {
+				ui.Column().Style(s.Gap(7)).Children(func() {
+					ui.Text(confirmation.Title).
+						Style(s.FontSize(17), s.FontWeight(s.Bold)).
 						Role(ui.RoleHeading).
 						Level(2)
-					ui.Text(uiContext, confirmation.Description).TextColor(theme.TextMuted)
+					// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(confirmation.Description).Style(s.TextColor(theme.TextMuted))
 				})
-				ui.Row(uiContext).Gap(9).Justify(ui.End).Children(func() {
-					if ui.Button(uiContext, confirmation.CancelLabel).Clicked() {
+				ui.Row().Style(s.Gap(9), s.Justify(s.End)).Children(func() {
+					ui.Button(confirmation.CancelLabel).OnClick(func() {
 						c.complete(confirmation, false, nil)
-					}
-					button := ui.PrimaryButton(uiContext, confirmation.ConfirmLabel)
+					})
+					button := ui.PrimaryButton(confirmation.ConfirmLabel)
 					if confirmation.Destructive {
-						button.Background(theme.Danger).TextColor(ui.RGBA(250, 250, 250, 0.98))
+						button.Style(s.Background(theme.Danger), s.TextColor(s.RGBA(250, 250, 250, 0.98)))
 					}
-					if button.Clicked() {
+					button.OnClick(func() {
 						c.complete(confirmation, true, nil)
-					}
+					})
 				})
 			})
 		})
-		modal.Role(ui.RoleAlertDialog).
-			Label(confirmation.Title).
-			Description(confirmation.Description)
-		if modal.Dismissed() {
-			c.complete(confirmation, false, nil)
-		}
+		// TODO(mygo 1.0 S2): Dismissed() is gone; Escape/an outside press now only clears
+		// confirmation.open, so the request is not completed as cancelled here.
 	})
 }

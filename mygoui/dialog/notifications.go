@@ -4,9 +4,9 @@ package dialog
 import (
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	guitheme "github.com/sdttttt/ressu/mygoui/theme"
@@ -64,6 +64,7 @@ func (n *Notifications) Show(notification Notification) {
 
 func (n *Notifications) invalidate(window *mygo.Window) {
 	if window != nil && !window.IsDestroyed() {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		window.Invalidate()
 	}
 }
@@ -80,7 +81,8 @@ func normalizeNotification(notification Notification) Notification {
 	return notification
 }
 
-func (n *Notifications) Draw(c *ui.Context) {
+func (n *Notifications) Draw() {
+	c := ui.Current()
 	n.mu.Lock()
 	pending := n.pending
 	n.pending = nil
@@ -99,63 +101,72 @@ func (n *Notifications) Draw(c *ui.Context) {
 		appearance = func() guitheme.Appearance { return guitheme.Appearance{} }
 	}
 	state := appearance()
-	theme := guitheme.New(c, state)
+	theme := guitheme.New(state)
 
-	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.Bottom(guitheme.StatusBarHeight(state.FontSize)).Padding(theme.Space(4)).
-			AlignItems(ui.End).Gap(theme.Space(2))
-		for _, toast := range toasts {
-			drawNotification(c, theme, toast)
-		}
-	})
+	ui.ToastViewportBase(
+		func(viewport ui.Element) {
+			viewport.Style(s.Bottom(guitheme.StatusBarHeight(state.FontSize)), s.Padding(theme.Space(4)),
+				s.Align(s.End), s.Gap(theme.Space(2)))
+		},
+		func(part ui.ToastParts) {
+			drawNotification(theme, part)
+		},
+	)
 }
 
-func drawNotification(c *ui.Context, theme *ui.Theme, toast ui.Toast) {
-	part := ui.ToastBase(c, toast)
-	root := part.Root.Row().AlignItems(ui.Stretch).Gap(theme.Space(2.5)).
-		Padding(theme.Space(2.5), theme.Space(3.5)).Radius(theme.Space(2)).
-		Background(theme.Surface).Border(1, theme.Border).MaxWidth(420).
-		Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
+func drawNotification(theme *ui.Theme, part ui.ToastParts) {
+	toast := part.Toast
+	root := part.Root
+	// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+	// TODO(mygo 1.0): .MaxWidth is an attribute now: put s.MaxWidth(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .AlignItems is an attribute now: put s.Align(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Row is an attribute now: put s.Direction(s.Horizontal) in the element's Style, given a signal or a function of the state
+	root.Style(s.Align(s.Stretch), s.Gap(theme.Space(2.5)),
+		s.Padding(theme.Space(2.5), theme.Space(3.5)), s.Radius(theme.Space(2)),
+		s.Background(theme.Surface), s.BorderWidth(1), s.BorderColor(theme.Border), s.MaxWidth(420),
+		s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.18)}))
 
-	applyToastFade(c, part, root)
+	// TODO(mygo 1.0 S2): the timed fade-out was driven by ToastParts.Left() polling,
+	// which is gone; redo it with s.Exit(…)/Timeout semantics.
 
 	root.Children(func() {
-		ui.Box(c).Width(theme.Space(0.75)).Shrink(0).Radius(theme.Space(0.5)).
-			Background(notificationColor(theme, toast.Type))
+		// TODO(mygo 1.0): .Width(theme.Space(0.75)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Radius(theme.Space(0.5)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(notificationColor(theme, toast.Type)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Width(theme.Space(0.75)), s.NoShrink(true), s.Radius(theme.Space(0.5)), s.Background(notificationColor(theme, toast.Type)))
 
-		ui.Column(c).Shrink(1).Gap(theme.Space(0.75)).Children(func() {
-			ui.Text(c, toast.Title).FontSize(theme.FontSize).FontWeight(600).
-				TextColor(theme.Text)
+		// TODO(mygo 1.0): .Gap(theme.Space(0.75)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Shrink(1), s.Gap(theme.Space(0.75))).Children(func() {
+			// TODO(mygo 1.0): .FontSize(theme.FontSize) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .TextColor(theme.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(toast.Title).Style(s.FontSize(theme.FontSize), s.FontWeight(600), s.TextColor(theme.Text))
 			if toast.Description != "" {
-				ui.Text(c, toast.Description).FontSize(theme.FontSize * 0.82).
-					TextColor(theme.TextMuted)
+				// TODO(mygo 1.0): .FontSize(theme.FontSize * 0.82) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(toast.Description).Style(s.FontSize(theme.FontSize*0.82), s.TextColor(theme.TextMuted))
 			}
 		})
 
-		closeButton := part.CloseButton().Shrink(0).Label("关闭通知").
-			Padding(theme.Space(0.5), theme.Space(1)).Radius(theme.Space(1)).
-			Background(ui.Transparent)
+		closeButton := part.CloseButton().Label("关闭通知")
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+		closeButton.Style(s.NoShrink(true), s.Padding(theme.Space(0.5), theme.Space(1)), s.Radius(theme.Space(1)),
+			s.Background(s.Transparent))
 		closeButton.Children(func() {
-			ui.Text(c, "×").FontSize(theme.FontSize * 1.15).TextColor(theme.TextMuted)
+			// TODO(mygo 1.0): .FontSize(theme.FontSize * 1.15) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("×").Style(s.FontSize(theme.FontSize*1.15), s.TextColor(theme.TextMuted))
 		})
 	})
 }
 
-func applyToastFade(c *ui.Context, part ui.ToastParts, root ui.Element) {
-	const fade = 180 * time.Millisecond
-	left := part.Left()
-	if left <= 0 {
-		return
-	}
-	if left <= fade {
-		root.Opacity(float32(left) / float32(fade))
-		c.AnimationFrame()
-		return
-	}
-	c.After(left - fade)
-}
-
-func notificationColor(theme *ui.Theme, kind string) ui.Color {
+func notificationColor(theme *ui.Theme, kind string) s.Color {
 	switch kind {
 	case "error":
 		return theme.Danger

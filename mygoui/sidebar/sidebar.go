@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/sdttttt/ressu/core/app"
@@ -156,8 +157,8 @@ type Sidebar struct {
 	panePercent   float32
 	paneSaveTimer *time.Timer
 
-	search       string
-	searchOpen   bool
+	search       *ui.Signal[string]
+	searchOpen   *ui.Signal[bool]
 	icons        map[int64]sidebarIcon
 	loadingIcons map[int64]bool
 
@@ -174,6 +175,8 @@ func New(model *app.Model, callbacks Callbacks) *Sidebar {
 		model:        model,
 		callbacks:    callbacks,
 		panePercent:  snapshot.SidebarPercent,
+		search:       ui.NewSignal(""),
+		searchOpen:   ui.NewSignal(false),
 		icons:        make(map[int64]sidebarIcon),
 		loadingIcons: make(map[int64]bool),
 		collapsed:    snapshot.SidebarCollapsed,
@@ -195,14 +198,14 @@ func (s *Sidebar) SetInvalidate(invalidate func()) {
 }
 
 // Theme returns the theme used by the sidebar and its splitter.
-func (s *Sidebar) Theme(c *ui.Context) *ui.Theme {
+func (s *Sidebar) Theme() *ui.Theme {
 	snapshot := s.model.Snapshot()
-	return Theme(c, snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
+	return Theme(snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
 }
 
 // Theme sizes the native sidebar text like the webview's list titles.
-func Theme(c *ui.Context, appearance, fontSize, uiFontFamily string) *ui.Theme {
-	theme := guitheme.New(c, guitheme.Appearance{Theme: appearance, FontSize: fontSize, FontFamily: uiFontFamily})
+func Theme(appearance, fontSize, uiFontFamily string) *ui.Theme {
+	theme := guitheme.New(guitheme.Appearance{Theme: appearance, FontSize: fontSize, FontFamily: uiFontFamily})
 	if nativeTextSize > 0 {
 		theme.FontSize *= textSize / nativeTextSize
 	}
@@ -288,7 +291,7 @@ func (s *Sidebar) SelectNeighbour(delta int) {
 // The all-posts row is reached only by clicking it, mirroring how the feeds
 // pane reaches its aggregate view.
 func (s *Sidebar) selectNeighbourTag(delta int, snapshot app.Snapshot) {
-	tags := visibleSidebarTags(snapshot.Tags, s.search)
+	tags := visibleSidebarTags(snapshot.Tags, s.search.Get())
 	if len(tags) == 0 {
 		return
 	}
@@ -314,59 +317,60 @@ func (s *Sidebar) selectNeighbourTag(delta int, snapshot app.Snapshot) {
 }
 
 // View builds the docked sidebar content.
-func (s *Sidebar) View(c *ui.Context) {
+func (s *Sidebar) View() {
 	snapshot := s.model.Snapshot()
-	theme := Theme(c, snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
-	ui.Themed(c, theme).Fill().Children(func() {
-		ui.Column(c).Fill().Background(theme.Background).Gap(8).Padding(10, 10).Children(func() {
-			s.drawHeader(c, theme, snapshot)
+	theme := Theme(snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
+	ui.Themed(theme).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Background), style.Gap(8), style.Padding(10, 10)).Children(func() {
+			s.drawHeader(theme, snapshot)
 			if paneOf(snapshot.SidebarTab) == tabTags {
-				s.drawTags(c, theme, snapshot)
+				s.drawTags(theme, snapshot)
 			} else {
-				s.drawFeeds(c, theme, snapshot)
+				s.drawFeeds(theme, snapshot)
 			}
 		})
 	})
 }
 
 // DrawOverlay draws the collapsed sidebar's hover zone and floating panel.
-func (s *Sidebar) DrawOverlay(c *ui.Context) {
+func (s *Sidebar) DrawOverlay() {
+	c := ui.Current()
 	snapshot := s.model.Snapshot()
-	theme := Theme(c, snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
+	theme := Theme(snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
 
-	hot := ui.Box(c).Absolute().Top(0).Left(0).
-		Bottom(guitheme.StatusBarHeight(snapshot.FontSize)).
-		Width(hotZoneWidth).Background(ui.Transparent)
-	hotHovered := hot.Hovered()
-	s.beginShow(hotHovered)
+	// TODO(mygo 1.0): .Bottom(guitheme.StatusBarHeight(snapshot.FontSize)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Bottom(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	hot := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Bottom(guitheme.StatusBarHeight(snapshot.FontSize)), style.Width(hotZoneWidth), style.Background(style.Transparent))
+	hotHovered := false
+	// TODO(mygo1.0 S2): hover is event-driven in 1.0; re-wire the overlay state machine onto these callbacks in S2
+	hot.OnHover(func(in bool) {
+		hotHovered = in
+		s.beginShow(in)
+	})
 
 	if s.overlayState() == sidebarHidden {
 		return
 	}
 
-	panel := ui.Column(c).Key("floating-sidebar").
-		Absolute().
-		Top(floatingInset).
-		Bottom(guitheme.StatusBarHeight(snapshot.FontSize)+floatingInset).
-		Left(floatingInset).
-		Width(floatingWidth).
-		Radius(12).
-		Background(theme.Background).
-		Border(1, theme.Border).
-		Clip().
-		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.18)).
+	// TODO(mygo 1.0): .Bottom(guitheme.StatusBarHeight(snapshot.FontSize) + floatingInset) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Bottom(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	panel := ui.Column().Key("floating-sidebar").
+		Style(style.Position(style.Absolute), style.Top(floatingInset), style.Bottom(guitheme.StatusBarHeight(snapshot.FontSize)+floatingInset), style.Left(floatingInset), style.Width(floatingWidth), style.Radius(12), style.Background(theme.Background), style.BorderWidth(1), style.BorderColor(theme.Border), style.Overflow(style.Clip), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)})).
 		Children(func() {
-			s.View(c)
+			s.View()
 		})
-	panelHovered := panel.Hovered()
+	panelHovered := false
+	panel.OnHover(func(in bool) { panelHovered = in })
 	panel.IgnoreInput(s.overlayState() == sidebarHiding)
 
 	nextFrame := false
-	pose := ui.Pose{}
+	pose := style.Transform{}
 	switch s.overlayState() {
 	case sidebarShowing:
 		if !s.entered {
-			pose = ui.Pose{XPercent: -104, Fade: 1}
+			// TODO(mygo 1.0): style.Transform has no Fade: fade with s.Opacity(1 - fade) (Fade 1 was left out)
+			pose = style.Transform{XPercent: -104}
 			s.setEntered(true)
 			nextFrame = true
 		} else {
@@ -382,10 +386,12 @@ func (s *Sidebar) DrawOverlay(c *ui.Context) {
 			s.setEntered(false)
 			nextFrame = true
 		} else {
-			pose = ui.Pose{XPercent: -104, Fade: 1}
+			// TODO(mygo 1.0): style.Transform has no Fade: fade with s.Opacity(1 - fade) (Fade 1 was left out)
+			pose = style.Transform{XPercent: -104}
 		}
 	default:
-		pose = ui.Pose{XPercent: -104, Fade: 1}
+		// TODO(mygo 1.0): style.Transform has no Fade: fade with s.Opacity(1 - fade) (Fade 1 was left out)
+		pose = style.Transform{XPercent: -104}
 	}
 	anim := ui.Snappy
 	// Either the user's reduce-motion preference or the desktop's asks
@@ -393,17 +399,18 @@ func (s *Sidebar) DrawOverlay(c *ui.Context) {
 	if snapshot.ReduceMotion || c.Preferences().ReduceMotion {
 		anim = poseSnap
 	}
-	panel.AnimatePose(pose, anim)
+	// TODO(mygo1.0 S2): the pose is fixed when the view runs once; re-derive it from the overlay state signal in S2
+	panel.Style(style.Pose(pose), ui.Animate(&ui.Transition{Animation: anim, Pose: true}))
 	if nextFrame && s.invalidate != nil {
 		s.invalidate()
 	}
 }
 
-func (s *Sidebar) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
+func (s *Sidebar) drawHeader(theme *ui.Theme, snapshot app.Snapshot) {
 	tab := paneOf(snapshot.SidebarTab)
 
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
+	ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Grow(1), style.Align(style.Center), style.Gap(6)).Children(func() {
 			var collapseIcon *ui.SVG
 			collapseLabel := "恢复三栏布局"
 			collapseAction := func() { s.runAsync(func() { s.callbacks.SetCollapsed(false) }) }
@@ -414,17 +421,17 @@ func (s *Sidebar) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapsh
 				collapseLabel = "浮动显示订阅源"
 				collapseAction = func() { s.runAsync(func() { s.callbacks.SetCollapsed(true) }) }
 			}
-			s.iconButton(c, theme, collapseIcon, collapseLabel, true, collapseAction)
+			s.iconButton(theme, collapseIcon, collapseLabel, true, collapseAction)
 
 			searchLabel := "搜索订阅源"
 			if tab == tabTags {
 				searchLabel = "搜索标签"
 			}
-			search := s.iconButton(c, theme, appicon.Search, searchLabel, true, func() {
-				s.searchOpen = !s.searchOpen
+			search := s.iconButton(theme, appicon.Search, searchLabel, true, func() {
+				s.searchOpen.Set(!s.searchOpen.Peek())
 			})
-			ui.Popover(c, search, &s.searchOpen, func() {
-				ui.TextInput(c, &s.search).Placeholder("按名称或地址过滤").Height(32).Width(256)
+			ui.Popover(search, s.searchOpen, func(_ ui.Element) {
+				ui.TextInput(s.search).Placeholder("按名称或地址过滤").Style(style.Height(32), style.Width(256))
 			})
 
 			addLabel := "添加订阅源"
@@ -433,17 +440,17 @@ func (s *Sidebar) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapsh
 				addLabel = "创建标签"
 				addAction = func() { s.runAsync(func() { s.callbacks.OpenAddTag(s.window) }) }
 			}
-			s.iconButton(c, theme, appicon.Plus, addLabel, true, addAction)
-			s.iconButton(c, theme, appicon.Refresh, "刷新全部",
+			s.iconButton(theme, appicon.Plus, addLabel, true, addAction)
+			s.iconButton(theme, appicon.Refresh, "刷新全部",
 				snapshot.Task == nil || snapshot.Task.Key != app.SyncTaskKey, func() {
 					s.runAsync(s.callbacks.RefreshAll)
 				})
-			s.iconButton(c, theme, appicon.Settings, "设置", true, func() {
+			s.iconButton(theme, appicon.Settings, "设置", true, func() {
 				s.runAsync(func() { s.callbacks.OpenSettings(s.window) })
 			})
 		})
 	})
-	s.drawTabSwitcher(c, tab)
+	s.drawTabSwitcher(tab)
 }
 
 // drawTabSwitcher draws the control that switches the sidebar between the
@@ -451,30 +458,31 @@ func (s *Sidebar) drawHeader(c *ui.Context, theme *ui.Theme, snapshot app.Snapsh
 // same control the settings window uses, so its track, hover, and selected
 // looks follow the theme exactly. The segments flip at once: the former
 // sliding thumb is gone, a trade the style consistency buys.
-func (s *Sidebar) drawTabSwitcher(c *ui.Context, tab sidebarTab) {
-	selected := int(tab)
-	if ui.Segmented(c, &selected, "订阅源", "标签").
+func (s *Sidebar) drawTabSwitcher(tab sidebarTab) {
+	selected := ui.NewSignal(int(tab))
+	// TODO(mygo1.0 S2): the signal only follows the user's flips; S2 mirrors the model's tab back into it
+	ui.Segmented(selected, "订阅源", "标签").
 		FillEqually().
 		Label("侧栏视图").
-		Changed() {
-		desired := sidebarTab(selected)
-		// The mirror updates at once so the pane follows the click; the
-		// preference save catches up through the prefs.changed broadcast.
-		s.model.SetSidebarTab(keywordOf(desired))
-		s.setSearch("")
-		s.runAsync(func() { s.callbacks.SetTab(keywordOf(desired)) })
-	}
+		OnChange(func() {
+			desired := sidebarTab(selected.Peek())
+			// The mirror updates at once so the pane follows the click; the
+			// preference save catches up through the prefs.changed broadcast.
+			s.model.SetSidebarTab(keywordOf(desired))
+			s.setSearch("")
+			s.runAsync(func() { s.callbacks.SetTab(keywordOf(desired)) })
+		})
 }
 
 func (s *Sidebar) iconButton(
-	c *ui.Context,
+
 	theme *ui.Theme,
 	icon *ui.SVG,
 	label string,
 	enabled bool,
 	action func(),
 ) ui.Element {
-	return widget.IconButton(c, widget.ThemeIconButtonColors(theme), widget.IconButtonOptions{
+	return widget.IconButton(widget.ThemeIconButtonColors(theme), widget.IconButtonOptions{
 		Icon:     icon,
 		Label:    label,
 		Size:     28,
@@ -506,28 +514,32 @@ type sidebarRow struct {
 	row  ui.Element
 }
 
-func (s *Sidebar) drawFeeds(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
-	feeds := visibleSidebarFeeds(snapshot.Feeds, s.search)
+func (s *Sidebar) drawFeeds(theme *ui.Theme, snapshot app.Snapshot) {
+	feeds := visibleSidebarFeeds(snapshot.Feeds, s.search.Get())
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(feeds) == 0 {
-		ui.Column(c).Grow(1).Center().Children(func() {
+		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			if len(snapshot.Feeds) == 0 {
-				ui.Text(c, "还没有订阅源").TextColor(theme.TextMuted)
-				ui.Text(c, "点击上方的 + 添加一个 RSS、Atom 或 JSON Feed 地址。").TextColor(theme.TextMuted)
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("还没有订阅源").Style(style.TextColor(theme.TextMuted))
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("点击上方的 + 添加一个 RSS、Atom 或 JSON Feed 地址。").Style(style.TextColor(theme.TextMuted))
 			} else {
-				ui.Text(c, "没有匹配的订阅源").TextColor(theme.TextMuted)
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("没有匹配的订阅源").Style(style.TextColor(theme.TextMuted))
 			}
 		})
 		return
 	}
 
 	modelSelection := selectionID(snapshot)
-	selection := modelSelection
+	selection := ui.NewSignal(modelSelection)
 	var rows []sidebarRow
-	sidebar := ui.Sidebar(c, &selection, func() {
+	sidebar := ui.Sidebar(selection, func() {
 		for _, feed := range feeds {
-			rows = append(rows, s.sidebarFeedRow(c, theme, snapshot, feed))
+			rows = append(rows, s.sidebarFeedRow(theme, snapshot, feed))
 		}
-	}).Background(theme.Background).Grow(1) // framework sidebar paints t.Surface; match the window background
+	}).Style(style.Background(theme.Background), style.Grow(1)) // framework sidebar paints t.Surface; match the window background
 	s.applySidebarInput(modelSelection, selection, rows, sidebar)
 }
 
@@ -538,28 +550,32 @@ func (s *Sidebar) drawFeeds(c *ui.Context, theme *ui.Theme, snapshot app.Snapsho
 // all-posts row. With no tag at all the pane collapses to the empty-state
 // hint alone — no all-posts row, since there is nothing to switch back to.
 // A filter that merely hides every tag keeps the all-posts row.
-func (s *Sidebar) drawTags(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
-	tags := visibleSidebarTags(snapshot.Tags, s.search)
+func (s *Sidebar) drawTags(theme *ui.Theme, snapshot app.Snapshot) {
+	tags := visibleSidebarTags(snapshot.Tags, s.search.Get())
 
 	if len(snapshot.Tags) == 0 {
-		ui.Column(c).Grow(1).Center().Gap(4).Children(func() {
-			ui.Text(c, "还没有标签").TextColor(theme.TextMuted)
-			ui.Text(c, "选中文章文字或点击上方的 + 创建一个标签。").TextColor(theme.TextMuted)
+		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(4)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("还没有标签").Style(style.TextColor(theme.TextMuted))
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("选中文章文字或点击上方的 + 创建一个标签。").Style(style.TextColor(theme.TextMuted))
 		})
 		return
 	}
 
 	modelSelection := selectionID(snapshot)
-	selection := modelSelection
+	selection := ui.NewSignal(modelSelection)
 	var rows []sidebarRow
-	sidebar := ui.Sidebar(c, &selection, func() {
-		rows = append(rows, s.sidebarAllPostsRow(c, snapshot))
+	sidebar := ui.Sidebar(selection, func() {
+		rows = append(rows, s.sidebarAllPostsRow(snapshot))
 		for _, tag := range tags {
-			rows = append(rows, s.sidebarTagRow(c, theme, snapshot, tag))
+			rows = append(rows, s.sidebarTagRow(theme, snapshot, tag))
 		}
-	}).Background(theme.Background).Grow(1) // framework sidebar paints t.Surface; match the window background
+	}).Style(style.Background(theme.Background), style.Grow(1)) // framework sidebar paints t.Surface; match the window background
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(tags) == 0 {
-		ui.Text(c, "没有匹配的标签").TextColor(theme.TextMuted)
+		// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("没有匹配的标签").Style(style.TextColor(theme.TextMuted))
 	}
 	s.applySidebarInput(modelSelection, selection, rows, sidebar)
 }
@@ -574,42 +590,48 @@ func (s *Sidebar) drawTags(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot
 // returns the reader to the aggregate view, as the self-drawn rows did. A
 // chosen tag row or the all-posts row keeps their view, as before.
 func (s *Sidebar) applySidebarInput(
-	modelSelection, selection string,
+	modelSelection string,
+	selection *ui.Signal[string],
 	rows []sidebarRow,
 	sidebar ui.Element,
 ) {
-	if sidebar.Changed() && selection != modelSelection {
+	// TODO(mygo1.0 S2): modelSelection is fixed at build time; S2 re-reads the snapshot from the selection subscription
+	sidebar.OnChange(func() {
+		choice := selection.Peek()
+		if choice == modelSelection {
+			return
+		}
 		switch {
-		case selection == selectionAll:
+		case choice == selectionAll:
 			s.runAsync(func() { s.callbacks.SelectTag(aggregateFeedID) })
-		case strings.HasPrefix(selection, feedPrefix):
-			if id, err := strconv.ParseInt(strings.TrimPrefix(selection, feedPrefix), 10, 64); err == nil {
+		case strings.HasPrefix(choice, feedPrefix):
+			if id, err := strconv.ParseInt(strings.TrimPrefix(choice, feedPrefix), 10, 64); err == nil {
 				s.runAsync(func() { s.callbacks.Select(id) })
 			}
-		case strings.HasPrefix(selection, tagPrefix):
-			if id, err := strconv.ParseInt(strings.TrimPrefix(selection, tagPrefix), 10, 64); err == nil {
+		case strings.HasPrefix(choice, tagPrefix):
+			if id, err := strconv.ParseInt(strings.TrimPrefix(choice, tagPrefix), 10, 64); err == nil {
 				s.runAsync(func() { s.callbacks.SelectTag(id) })
 			}
 		}
-	}
+	})
 	for _, row := range rows {
 		if row.kind != rowFeed || row.id != modelSelection {
 			continue
 		}
-		if row.row.Clicked() {
+		row.row.OnClick(func() {
 			s.runAsync(func() { s.callbacks.Select(aggregateFeedID) })
-		}
+		})
 	}
 }
 
 // sidebarAllPostsRow builds the all-posts row that switches back to the
 // aggregate view.
-func (s *Sidebar) sidebarAllPostsRow(c *ui.Context, snapshot app.Snapshot) sidebarRow {
-	item := ui.SidebarItem(c, selectionAll, appicon.File, "全部文章")
+func (s *Sidebar) sidebarAllPostsRow(snapshot app.Snapshot) sidebarRow {
+	item := ui.SidebarItem(selectionAll, appicon.File, "全部文章")
 	item.Children(func() {
 		if snapshot.Unread > 0 {
-			ui.Box(c).PaddingStart(8).Children(func() {
-				ui.Badge(c, unreadText(snapshot.Unread))
+			ui.Box().Style(style.PaddingStart(8)).Children(func() {
+				ui.Badge(unreadText(snapshot.Unread))
 			})
 		}
 	})
@@ -619,18 +641,18 @@ func (s *Sidebar) sidebarAllPostsRow(c *ui.Context, snapshot app.Snapshot) sideb
 // sidebarTagRow builds one tag row with its color dot, name and unread
 // badge.
 func (s *Sidebar) sidebarTagRow(
-	c *ui.Context,
+
 	theme *ui.Theme,
 	snapshot app.Snapshot,
 	tag app.Tag,
 ) sidebarRow {
 	id := tagPrefix + formatFeedID(tag.ID)
-	item := ui.SidebarItem(c, id, placeholderIcon, tag.Name)
+	item := ui.SidebarItem(id, placeholderIcon, tag.Name)
 	item.Children(func() {
-		s.drawTagDot(c, theme, tag)
+		s.drawTagDot(theme, tag)
 		if unread, ok := snapshot.TagUnreads[tag.ID]; ok && unread > 0 {
-			ui.Box(c).PaddingStart(8).Children(func() {
-				ui.Badge(c, unreadText(unread))
+			ui.Box().Style(style.PaddingStart(8)).Children(func() {
+				ui.Badge(unreadText(unread))
 			})
 		}
 	})
@@ -644,15 +666,15 @@ func (s *Sidebar) sidebarTagRow(
 				if keyword == tag.Color {
 					label = "● " + label
 				}
-				if m.Item(label).Chosen() {
+				m.Item(label).OnClick(func() {
 					color := keyword
 					s.runAsync(func() { s.callbacks.SetTagColor(tag.ID, color) })
-				}
+				})
 			}
 		})
-		if menu.Item("删除标签").Chosen() {
+		menu.Item("删除标签").OnClick(func() {
 			s.removeTag(tag.ID)
-		}
+		})
 	})
 	return sidebarRow{id: id, kind: rowTag, row: item}
 }
@@ -670,45 +692,46 @@ func (s *Sidebar) removeTag(tagID int64) {
 // icon, title, error dot and unread badge, with the drag handle and drop
 // zones that reorder the list while no filter narrows it.
 func (s *Sidebar) sidebarFeedRow(
-	c *ui.Context,
+
 	theme *ui.Theme,
 	snapshot app.Snapshot,
 	feed app.Feed,
 ) sidebarRow {
 	id := feedPrefix + formatFeedID(feed.ID)
-	item := ui.SidebarItem(c, id, feedRowIcon(s.cachedIcon(feed)), feed.Title)
-	if reorderingFeeds(s.search) {
+	item := ui.SidebarItem(id, feedRowIcon(s.cachedIcon(feed)), feed.Title)
+	if reorderingFeeds(s.search.Get()) {
 		item = item.Drag(feed.ID)
 	}
 	item.Children(func() {
-		s.drawDropZones(c, theme, snapshot, feed)
-		s.drawFeedIconOverlay(c, theme, feed)
+		s.drawDropZones(theme, snapshot, feed)
+		s.drawFeedIconOverlay(theme, feed)
 		if feed.LastError != "" {
-			ui.Box(c).Size(8, 8).Radius(4).Background(theme.Danger).
+			// TODO(mygo 1.0): .Background(theme.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(theme.Danger)).
 				Description(feed.LastError)
 		}
 		if feed.Unread > 0 {
-			ui.Box(c).PaddingStart(8).Children(func() {
-				ui.Badge(c, unreadText(feed.Unread))
+			ui.Box().Style(style.PaddingStart(8)).Children(func() {
+				ui.Badge(unreadText(feed.Unread))
 			})
 		}
 	})
 	item.ContextMenu(func(menu *ui.Menu) {
-		if menu.Item("打开").Chosen() {
+		menu.Item("打开").OnClick(func() {
 			s.runAsync(func() { s.callbacks.Select(feed.ID) })
-		}
-		if menu.Item("编辑").Chosen() {
+		})
+		menu.Item("编辑").OnClick(func() {
 			s.editFeed(feed.ID)
-		}
-		if menu.Item("刷新").Chosen() {
+		})
+		menu.Item("刷新").OnClick(func() {
 			s.runAsync(func() { s.callbacks.RefreshFeed(feed.ID) })
-		}
-		if menu.Item("标记全部已读").Chosen() {
+		})
+		menu.Item("标记全部已读").OnClick(func() {
 			s.markAllRead(feed.ID)
-		}
-		if menu.Item("取消订阅").Chosen() {
+		})
+		menu.Item("取消订阅").OnClick(func() {
 			s.removeFeed(feed.ID)
-		}
+		})
 	})
 	return sidebarRow{id: id, kind: rowFeed, row: item}
 }
@@ -723,47 +746,51 @@ func reorderingFeeds(filter string) bool {
 // drawDropZones lays two transparent drop targets over a subscription row:
 // dragging onto its top half inserts before the row, onto its bottom half
 // after it. While a drag hovers, the matching edge shows an insertion line.
-func (s *Sidebar) drawDropZones(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, feed app.Feed) {
-	if !reorderingFeeds(s.search) {
+func (s *Sidebar) drawDropZones(theme *ui.Theme, snapshot app.Snapshot, feed app.Feed) {
+	if !reorderingFeeds(s.search.Get()) {
 		return
 	}
-	s.drawDropZone(c, theme, snapshot, feed, true)
-	s.drawDropZone(c, theme, snapshot, feed, false)
+	s.drawDropZone(theme, snapshot, feed, true)
+	s.drawDropZone(theme, snapshot, feed, false)
 }
 
-func (s *Sidebar) drawDropZone(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, feed app.Feed, before bool) {
+func (s *Sidebar) drawDropZone(theme *ui.Theme, snapshot app.Snapshot, feed app.Feed, before bool) {
 	label := "移动到「" + feed.Title + "」之后"
 	if before {
 		label = "移动到「" + feed.Title + "」之前"
 	}
-	zone := ui.Box(c).
-		Absolute().
-		Left(0).
-		Right(0).
-		Height(iconSlot).
+	zone := ui.Box().
+		Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Height(iconSlot)).
 		Label(label)
 	if before {
-		zone = zone.Top(0)
+		zone = zone.Style(style.Top(0))
 	} else {
-		zone = zone.Top(iconSlot)
+		zone = zone.Style(style.Top(iconSlot))
 	}
-	_, over := ui.DragOver[int64](zone)
+	over := ui.NewSignal(false)
+	zone.OnDragOver(func(_ int64, hovering bool) {
+		over.Set(hovering)
+	})
 	zone.Children(func() {
-		if !over {
+		// TODO(mygo1.0 S2): the insertion line shows while a drag hovers; S2 polishes the show/hide transition
+		ui.Show(func() bool { return over.Get() }, func() {
+			line := ui.Box().Style(style.Position(style.Absolute), style.Left(6), style.Right(6), style.Height(2), style.Radius(1), style.Background(theme.Accent))
+			if before {
+				line = line.Style(style.Top(0))
+			} else {
+				line = line.Style(style.Bottom(0))
+			}
+			_ = line
+		})
+	})
+	zone.OnDrop(func(dragged int64, _ ui.Point) {
+		if dragged == feed.ID {
 			return
 		}
-		line := ui.Box(c).Absolute().Left(6).Right(6).Height(2).Radius(1).Background(theme.Accent)
-		if before {
-			line.Top(0)
-		} else {
-			line.Bottom(0)
-		}
-	})
-	if dragged, ok := ui.Drop[int64](zone); ok && dragged != feed.ID {
 		if index, valid := dropIndex(snapshot.Feeds, dragged, feed.ID, before); valid {
 			s.runAsync(func() { s.callbacks.Move(dragged, index) })
 		}
-	}
+	})
 }
 
 // dropIndex maps a drop of draggedID onto the targetID row to the index the
@@ -800,7 +827,7 @@ func feedRowIcon(icon sidebarIcon, ok bool) *ui.SVG {
 // which the framework can only fill with a vector icon. The empty
 // placeholder passed as the item's icon holds the slot open; this overlay
 // draws the image on top of it.
-func (s *Sidebar) drawFeedIconOverlay(c *ui.Context, theme *ui.Theme, feed app.Feed) {
+func (s *Sidebar) drawFeedIconOverlay(theme *ui.Theme, feed app.Feed) {
 	icon, ok := s.cachedIcon(feed)
 	if !ok || icon.missing {
 		if !ok {
@@ -808,21 +835,22 @@ func (s *Sidebar) drawFeedIconOverlay(c *ui.Context, theme *ui.Theme, feed app.F
 		}
 		return
 	}
-	ui.Box(c).Absolute().Left(theme.Space(2)).Top(0).Bottom(0).
-		Width(iconSlot).Center().Children(func() {
-		ui.Image(c, icon.source).Size(16, 16)
+	// TODO(mygo 1.0): .Left(theme.Space(2)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(theme.Space(2)), style.Top(0), style.Bottom(0), style.Width(iconSlot), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Image(func() ui.ImageSource { return icon.source }).Style(style.Width(16), style.Height(16))
 	})
 }
 
 // drawTagDot draws a tag row's color dot over its icon slot.
-func (s *Sidebar) drawTagDot(c *ui.Context, theme *ui.Theme, tag app.Tag) {
+func (s *Sidebar) drawTagDot(theme *ui.Theme, tag app.Tag) {
 	dot, ok := guitheme.TagSwatch(tag.Color)
 	if !ok {
 		dot = theme.TextMuted
 	}
-	ui.Box(c).Absolute().Left(theme.Space(2)).Top(0).Bottom(0).
-		Width(iconSlot).Center().Children(func() {
-		ui.Box(c).Size(tagDotSize, tagDotSize).Radius(tagDotSize / 2).Background(dot)
+	// TODO(mygo 1.0): .Left(theme.Space(2)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(theme.Space(2)), style.Top(0), style.Bottom(0), style.Width(iconSlot), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		// TODO(mygo 1.0): .Background(dot) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Width(tagDotSize), style.Height(tagDotSize), style.Radius(tagDotSize/2), style.Background(dot))
 	})
 }
 
@@ -911,7 +939,7 @@ func (s *Sidebar) editFeed(feedID int64) {
 // setSearch resets the shared filter when the pane changes, so a feeds
 // filter never silently narrows the tag list or the other way around.
 func (s *Sidebar) setSearch(value string) {
-	s.search = value
+	s.search.Set(value)
 }
 
 func (s *Sidebar) runAsync(operation func()) {

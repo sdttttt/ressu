@@ -91,7 +91,7 @@ func TestImageViewerOffersCopyContextMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) { imageViewerView(c, &content, nil) }, 2, 1)
+	tester := ui.NewTester(func() { imageViewerView(&content, nil) }, 2, 1)
 	tester.RightClickAt(1, 0.5)
 	if got := tester.Menu(); !slices.Equal(got, []string{"复制图片", "下载图片"}) {
 		t.Fatalf("image viewer context menu = %q; want [复制图片 下载图片]", got)

@@ -2,17 +2,18 @@
 package widget
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // IconButtonColors contains the palette needed to draw an icon button.
 type IconButtonColors struct {
-	Rest              ui.Color
-	Active            ui.Color
-	Accent            ui.Color
-	Hover             ui.Color
-	HoverBackground   ui.Color
-	PressedBackground ui.Color
+	Rest              s.Color
+	Active            s.Color
+	Accent            s.Color
+	Hover             s.Color
+	HoverBackground   s.Color
+	PressedBackground s.Color
 	DisabledOpacity   float32
 }
 
@@ -43,17 +44,19 @@ type IconButtonOptions struct {
 }
 
 // IconButton draws a themed icon button and runs Action only when enabled.
-func IconButton(c *ui.Context, colors IconButtonColors, options IconButtonOptions) ui.Element {
-	button := ui.ButtonBase(c).
-		Size(options.Size, options.Size).
-		Radius(options.Radius).
-		Cursor(ui.CursorPointer).
+func IconButton(colors IconButtonColors, options IconButtonOptions) ui.Element {
+	// TODO(mygo 1.0 S2): the size/radius attrs below are static on purpose — options are
+	// fixed at construction time so a once-made style is correct; revisit only if
+	// IconButton ever takes signal-backed options.
+	button := ui.ButtonBase().
+		Style(s.Width(options.Size), s.Height(options.Size), s.Radius(options.Radius), s.Cursor(s.CursorPointer),
+			s.Background(s.Transparent),
+			s.Hover(s.Background(colors.HoverBackground)),
+			s.Pressed(s.Background(colors.PressedBackground))).
 		Label(options.Label).
 		Tooltip(options.Label).
 		Disabled(!options.Enabled)
 
-	hovered := button.Hovered() && options.Enabled
-	pressed := button.Pressed() && options.Enabled
 	iconColor := colors.Rest
 	if options.Active {
 		iconColor = colors.Active
@@ -61,25 +64,18 @@ func IconButton(c *ui.Context, colors IconButtonColors, options IconButtonOption
 	if options.Accent {
 		iconColor = colors.Accent
 	}
-	if hovered || pressed {
-		iconColor = colors.Hover
-	}
 
 	button.Children(func() {
-		ui.Icon(c, options.Icon).Size(options.IconSize, options.IconSize).TextColor(iconColor)
+		ui.Icon(options.Icon).Style(s.Width(options.IconSize), s.Height(options.IconSize), s.TextColor(iconColor),
+			s.Hover(s.TextColor(colors.Hover)), s.Pressed(s.TextColor(colors.Hover)))
 	})
-	if pressed {
-		button.Background(colors.PressedBackground)
-	} else if hovered {
-		button.Background(colors.HoverBackground)
-	} else {
-		button.Background(ui.Transparent)
-	}
 	if !options.Enabled {
-		button.Opacity(colors.DisabledOpacity)
+		button.Style(ui.LiveOpacity(colors.DisabledOpacity))
 	}
-	if button.Clicked() && options.Enabled {
-		options.Action()
-	}
+	button.OnClick(func() {
+		if options.Enabled {
+			options.Action()
+		}
+	})
 	return button
 }

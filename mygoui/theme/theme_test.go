@@ -3,6 +3,7 @@ package theme_test
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/sdttttt/ressu/core/app"
@@ -18,14 +19,14 @@ func TestApplySepiaUsesWarmInteractiveColors(t *testing.T) {
 	}
 	tests := []struct {
 		name string
-		got  ui.Color
-		want ui.Color
+		got  s.Color
+		want s.Color
 	}{
-		{"surface hover", native.SurfaceHover, ui.Oklch(0.79, 0.028, 78)},
-		{"surface pressed", native.SurfacePressed, ui.Oklch(0.75, 0.032, 77)},
-		{"accent", native.Accent, ui.Oklch(0.53, 0.09, 65)},
-		{"accent hover", native.AccentHover, ui.Oklch(0.47, 0.095, 65)},
-		{"accent pressed", native.AccentPressed, ui.Oklch(0.42, 0.095, 63)},
+		{"surface hover", native.SurfaceHover, s.Oklch(0.79, 0.028, 78)},
+		{"surface pressed", native.SurfacePressed, s.Oklch(0.75, 0.032, 77)},
+		{"accent", native.Accent, s.Oklch(0.53, 0.09, 65)},
+		{"accent hover", native.AccentHover, s.Oklch(0.47, 0.095, 65)},
+		{"accent pressed", native.AccentPressed, s.Oklch(0.42, 0.095, 63)},
 	}
 	for _, test := range tests {
 		if test.got != test.want {
@@ -36,8 +37,8 @@ func TestApplySepiaUsesWarmInteractiveColors(t *testing.T) {
 
 func TestNewResolvesFontFamily(t *testing.T) {
 	var got string
-	view := func(c *ui.Context) {
-		native := theme.New(c, theme.Appearance{Theme: app.ThemeSystem, FontSize: app.FontSizeMedium, FontFamily: app.FontFamilyMono})
+	view := func() {
+		native := theme.New(theme.Appearance{Theme: app.ThemeSystem, FontSize: app.FontSizeMedium, FontFamily: app.FontFamilyMono})
 		got = native.Font
 	}
 
@@ -53,14 +54,15 @@ func TestNewFollowsDesktopPreferences(t *testing.T) {
 	// The desktop offers its own accent color, asks for high contrast and
 	// scales text up; the theme must take the accessibility settings but
 	// keep the reader's brand accent.
+	// TODO(mygo 1.0): style.Color{…} literals are ignored by style attributes in 1.0 (unexported set flag): use s.RGB, s.RGBA or s.Hex
 	prefs := ui.Preferences{
-		Accent:       ui.Color{R: 219, G: 39, B: 119, A: 255},
+		Accent:       s.Color{R: 219, G: 39, B: 119, A: 255},
 		HighContrast: true,
 		TextScale:    1.5,
 	}
 	var native *ui.Theme
-	view := func(c *ui.Context) {
-		native = theme.New(c, theme.Appearance{Theme: app.ThemeDark, FontSize: app.FontSizeSmall})
+	view := func() {
+		native = theme.New(theme.Appearance{Theme: app.ThemeDark, FontSize: app.FontSizeSmall})
 	}
 
 	tester := ui.NewTester(view, 100, 100)
@@ -85,14 +87,15 @@ func TestNewFollowsDesktopPreferences(t *testing.T) {
 
 func TestNewKeepsSepiaFixed(t *testing.T) {
 	// Sepia keeps its warm palette whatever the desktop asks for.
+	// TODO(mygo 1.0): style.Color{…} literals are ignored by style attributes in 1.0 (unexported set flag): use s.RGB, s.RGBA or s.Hex
 	prefs := ui.Preferences{
-		Accent:       ui.Color{R: 219, G: 39, B: 119, A: 255},
+		Accent:       s.Color{R: 219, G: 39, B: 119, A: 255},
 		HighContrast: true,
 		TextScale:    1.5,
 	}
 	var native *ui.Theme
-	view := func(c *ui.Context) {
-		native = theme.New(c, theme.Appearance{Theme: app.ThemeSepia, FontSize: app.FontSizeSmall})
+	view := func() {
+		native = theme.New(theme.Appearance{Theme: app.ThemeSepia, FontSize: app.FontSizeSmall})
 	}
 
 	tester := ui.NewTester(view, 100, 100)
@@ -100,7 +103,7 @@ func TestNewKeepsSepiaFixed(t *testing.T) {
 	tester.SetDark(true)
 	tester.Frame()
 
-	if native.Accent != ui.Oklch(0.53, 0.09, 65) {
+	if native.Accent != s.Oklch(0.53, 0.09, 65) {
 		t.Errorf("sepia accent changed: %v", native.Accent)
 	}
 	if native.FontSize != ui.DarkTheme().FontSize*theme.FontScale(app.FontSizeSmall) {

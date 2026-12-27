@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	guitheme "github.com/sdttttt/ressu/mygoui/theme"
@@ -59,7 +60,7 @@ func Open(parent *mygo.Window, info Info) {
 		DisableMaximize: true,
 		Parent:          parent,
 		BackgroundColor: "light-dark(#ffffff, #101012)",
-		Content:         ui.View(func(c *ui.Context) { view.draw(c) }),
+		Content:         ui.View(func() { view.draw() }),
 	})
 	aboutWindow.Lock()
 	aboutWindow.window = window
@@ -82,26 +83,32 @@ type aboutView struct {
 }
 
 // draw renders one frame of the About window.
-func (a *aboutView) draw(c *ui.Context) {
-	theme := guitheme.New(c, guitheme.Appearance{Theme: a.info.Theme, FontSize: a.info.FontSize, FontFamily: a.info.UIFontFamily})
+func (a *aboutView) draw() {
+	theme := guitheme.New(guitheme.Appearance{Theme: a.info.Theme, FontSize: a.info.FontSize, FontFamily: a.info.UIFontFamily})
 
-	ui.Themed(c, theme).Fill().Children(func() {
-		ui.Column(c).Fill().Padding(24, 28).Gap(12).Children(func() {
-			ui.Column(c).Gap(3).Children(func() {
-				ui.Text(c, "Ressu").Bold().FontSize(26)
-				ui.Textf(c, "版本 %s", a.info.Version).TextColor(theme.TextMuted)
+	ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24, 28), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Gap(3)).Children(func() {
+				ui.Text("Ressu").Style(s.FontWeight(s.Bold), s.FontSize(26))
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Textf("版本 %s", a.info.Version).Style(s.TextColor(theme.TextMuted))
 			})
-			ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
-			aboutField(c, theme, "Source Code", a.info.SourceCode, a.info.SourceCode)
-			aboutField(c, theme, "构建日期", a.info.BuildDate)
-			ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
-			aboutField(c, theme, "邮箱", a.info.Email, "mailto:"+a.info.Email)
-			ui.Text(c, "听见了吗，那远方的汽笛声。").TextColor(theme.TextMuted)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Grow(1)
-				if ui.Button(c, "开源许可…").Clicked() && a.openLicenses != nil {
-					a.openLicenses()
-				}
+			// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(theme.Border))
+			aboutField(theme, "Source Code", a.info.SourceCode, a.info.SourceCode)
+			aboutField(theme, "构建日期", a.info.BuildDate)
+			// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(theme.Border))
+			aboutField(theme, "邮箱", a.info.Email, "mailto:"+a.info.Email)
+			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("听见了吗，那远方的汽笛声。").Style(s.TextColor(theme.TextMuted))
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Grow(1))
+				ui.Button("开源许可…").OnClick(func() {
+					if a.openLicenses != nil {
+						a.openLicenses()
+					}
+				})
 			})
 		})
 	})
@@ -109,13 +116,14 @@ func (a *aboutView) draw(c *ui.Context) {
 
 // aboutField renders one label and value pair in the About window. A link
 // is added when the value is also an address that can be opened.
-func aboutField(c *ui.Context, theme *ui.Theme, label, value string, link ...string) {
-	ui.Column(c).Gap(2).Children(func() {
-		ui.Text(c, label).TextColor(theme.TextMuted)
+func aboutField(theme *ui.Theme, label, value string, link ...string) {
+	ui.Column().Style(s.Gap(2)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(label).Style(s.TextColor(theme.TextMuted))
 		if len(link) > 0 && link[0] != "" && value != "" {
-			ui.Link(c, value, link[0])
+			ui.Link(value, link[0])
 			return
 		}
-		ui.Text(c, value).Selectable()
+		ui.Text(value).Selectable()
 	})
 }

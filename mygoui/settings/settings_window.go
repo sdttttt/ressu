@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/sdttttt/ressu/core/app"
@@ -64,7 +65,7 @@ func Open(parent *mygo.Window, callbacks Callbacks) {
 		Parent:          parent,
 		StateKey:        "settings",
 		BackgroundColor: "light-dark(#ffffff, #101012)",
-		Content:         ui.View(func(c *ui.Context) { view.draw(c) }),
+		Content:         ui.View(func() { view.draw() }),
 	}
 	window := appwindow.New(parent, options)
 	view.window = window
@@ -98,198 +99,226 @@ type settingsView struct {
 }
 
 // draw renders one frame of the settings form.
-func (s *settingsView) draw(c *ui.Context) {
-	theme := guitheme.New(c, guitheme.Appearance{Theme: s.prefs.Theme, FontSize: s.prefs.FontSize, FontFamily: s.prefs.UIFontFamily})
+func (s *settingsView) draw() {
+	theme := guitheme.New(guitheme.Appearance{Theme: s.prefs.Theme, FontSize: s.prefs.FontSize, FontFamily: s.prefs.UIFontFamily})
 	changed := false
-	s.refreshStorage(c)
+	s.refreshStorage()
 
-	ui.Themed(c, theme).Fill().Children(func() {
-		ui.Scroll(c).Grow(1).MinHeight(0).Padding(20, 24).Children(func() {
-			ui.Form(c, func() {
-				ui.Fieldset(c, "外观", func() {
-					ui.Field(c, "主题", func() {
+	ui.Themed(theme).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(20, 24)).Children(func() {
+			ui.Form(func() {
+				ui.Fieldset("外观", func() {
+					ui.Field("主题", func() {
 						themes := []string{
 							app.ThemeSystem,
 							app.ThemeLight,
 							app.ThemeDark,
 							app.ThemeSepia,
 						}
-						selected := indexOf(themes, s.prefs.Theme)
-						if ui.Segmented(c, &selected, "跟随系统", "浅色", "深色", "护眼").
-							Label("主题").Changed() {
-							s.prefs.Theme = themes[selected]
+						selected := ui.NewSignal(indexOf(themes, s.prefs.Theme))
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+						ui.Segmented(selected, "跟随系统", "浅色", "深色", "护眼").
+							Label("主题").OnChange(func() {
+							s.prefs.Theme = themes[selected.Get()]
 							changed = true
-						}
+						})
 					})
-					ui.Field(c, "界面字号", func() {
+					ui.Field("界面字号", func() {
 						fontSizes := []string{
 							app.FontSizeSmall,
 							app.FontSizeMedium,
 							app.FontSizeLarge,
 						}
-						selected := indexOf(fontSizes, s.prefs.FontSize)
-						if ui.Segmented(c, &selected, "小", "中", "大").
-							Label("界面字号").Changed() {
-							s.prefs.FontSize = fontSizes[selected]
+						selected := ui.NewSignal(indexOf(fontSizes, s.prefs.FontSize))
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+						ui.Segmented(selected, "小", "中", "大").
+							Label("界面字号").OnChange(func() {
+							s.prefs.FontSize = fontSizes[selected.Get()]
 							changed = true
-						}
+						})
 					})
-					if s.fontFamilyField(c, theme, "界面字体", &s.uiFontDraft, &s.prefs.UIFontFamily) {
+					if s.fontFamilyField(theme, "界面字体", &s.uiFontDraft, &s.prefs.UIFontFamily) {
 						changed = true
 					}
-					ui.Field(c, "减少动效", func() {
-						if ui.Switch(c, &s.prefs.ReduceMotion).Changed() {
+					ui.Field("减少动效", func() {
+						reduceMotion := ui.NewSignal(s.prefs.ReduceMotion)
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+						ui.Switch(reduceMotion, "").OnChange(func() {
+							s.prefs.ReduceMotion = reduceMotion.Get()
 							changed = true
-						}
+						})
 					})
 				})
 
-				ui.Fieldset(c, "阅读", func() {
-					if s.fontFamilyField(c, theme, "文章字体", &s.articleFontDraft, &s.prefs.ArticleFontFamily) {
+				ui.Fieldset("阅读", func() {
+					if s.fontFamilyField(theme, "文章字体", &s.articleFontDraft, &s.prefs.ArticleFontFamily) {
 						changed = true
 					}
-					ui.Field(c, "文章字号（像素）", func() {
-						value := float64(s.prefs.ArticleFontSize)
-						if ui.NumberInput(c, &value, 0, app.MaxArticleFontSize, 1).
-							Label("文章字号").Changed() {
-							size := int(math.Round(value))
+					ui.Field("文章字号（像素）", func() {
+						value := ui.NewSignal(float64(s.prefs.ArticleFontSize))
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+						ui.NumberInput(value, 0, app.MaxArticleFontSize, 1).
+							Label("文章字号").OnChange(func() {
+							size := int(math.Round(value.Get()))
 							if size == 0 || (size >= app.MinArticleFontSize && size <= app.MaxArticleFontSize) {
 								s.prefs.ArticleFontSize = size
 								changed = true
 							}
-						}
+						})
 					}).Description("0 表示跟随界面字号；自定义范围 12–28。")
-					ui.Field(c, "文章行高", func() {
-						value := s.prefs.ArticleLineHeight
-						if ui.NumberInput(c, &value, app.MinArticleLineHeight, app.MaxArticleLineHeight, 0.05).
-							Label("文章行高").Changed() {
-							s.prefs.ArticleLineHeight = math.Round(value*100) / 100
+					ui.Field("文章行高", func() {
+						value := ui.NewSignal(s.prefs.ArticleLineHeight)
+						ui.NumberInput(value, app.MinArticleLineHeight, app.MaxArticleLineHeight, 0.05).
+							Label("文章行高").OnChange(func() {
+							s.prefs.ArticleLineHeight = math.Round(value.Get()*100) / 100
 							changed = true
-						}
+						})
 					}).Description("默认 1.78；范围 1.2–2.4。")
-					ui.Field(c, "文章排序依据", func() {
+					ui.Field("文章排序依据", func() {
 						sortFields := []string{
 							app.PostSortPublished,
 							app.PostSortFetched,
 						}
-						selected := indexOf(sortFields, s.prefs.PostSort)
-						if ui.Segmented(c, &selected, "发布时间", "抓取时间").
-							Label("文章排序依据").Changed() {
-							s.prefs.PostSort = sortFields[selected]
+						selected := ui.NewSignal(indexOf(sortFields, s.prefs.PostSort))
+						ui.Segmented(selected, "发布时间", "抓取时间").
+							Label("文章排序依据").OnChange(func() {
+							s.prefs.PostSort = sortFields[selected.Get()]
 							changed = true
-						}
+						})
 					}).Description("升序/降序按钮仍然可用，决定最新还是最旧在前。")
-					ui.Field(c, "打开文章时标记为已读", func() {
-						if ui.Switch(c, &s.prefs.MarkReadOnOpen).Changed() {
+					ui.Field("打开文章时标记为已读", func() {
+						markRead := ui.NewSignal(s.prefs.MarkReadOnOpen)
+						ui.Switch(markRead, "").OnChange(func() {
+							s.prefs.MarkReadOnOpen = markRead.Get()
 							changed = true
-						}
+						})
 					})
-					ui.Field(c, "剥离链接跟踪参数", func() {
-						if ui.Switch(c, &s.prefs.StripTrackers).Changed() {
+					ui.Field("剥离链接跟踪参数", func() {
+						strip := ui.NewSignal(s.prefs.StripTrackers)
+						ui.Switch(strip, "").OnChange(func() {
+							s.prefs.StripTrackers = strip.Get()
 							changed = true
-						}
+						})
 					}).Description("移除链接中的 utm_source、fbclid 等已知跟踪参数；个别依赖参数的站点可关闭。")
-					ui.Field(c, "启动时自动刷新", func() {
-						if ui.Switch(c, &s.prefs.RefreshOnStart).Changed() {
+					ui.Field("启动时自动刷新", func() {
+						refresh := ui.NewSignal(s.prefs.RefreshOnStart)
+						ui.Switch(refresh, "").OnChange(func() {
+							s.prefs.RefreshOnStart = refresh.Get()
 							changed = true
-						}
+						})
 					})
-					ui.Field(c, "每个订阅源保留文章数", func() {
-						value := float64(s.prefs.PostsPerFeed)
-						if ui.NumberInput(c, &value, 50, 2000, 50).Changed() {
-							s.prefs.PostsPerFeed = int(math.Round(value))
+					ui.Field("每个订阅源保留文章数", func() {
+						value := ui.NewSignal(float64(s.prefs.PostsPerFeed))
+						ui.NumberInput(value, 50, 2000, 50).OnChange(func() {
+							s.prefs.PostsPerFeed = int(math.Round(value.Get()))
 							changed = true
-						}
+						})
 					}).Description("范围 50–2000。")
 				})
 
-				ui.Fieldset(c, "远程资源", func() {
-					ui.Field(c, "正文图片", func() {
-						ui.RadioGroup(c, func() {
-							if ui.Radio(c, &s.prefs.RemoteResources,
-								app.ResourceAccessGoProxy, "由 Ressu 代理并缓存").Changed() {
+				ui.Fieldset("远程资源", func() {
+					ui.Field("正文图片", func() {
+						remote := ui.NewSignal(s.prefs.RemoteResources)
+						ui.RadioGroup(func() {
+							ui.Radio(remote,
+								app.ResourceAccessGoProxy, "由 Ressu 代理并缓存").OnChange(func() {
+								s.prefs.RemoteResources = remote.Get()
 								changed = true
-							}
-							if ui.Radio(c, &s.prefs.RemoteResources,
-								app.ResourceAccessWebview, "由 WebView 直接加载").Changed() {
+							})
+							ui.Radio(remote,
+								app.ResourceAccessWebview, "由 WebView 直接加载").OnChange(func() {
+								s.prefs.RemoteResources = remote.Get()
 								changed = true
-							}
+							})
 						})
 					}).Description("Ressu代理: 客户端主动抓取资源，可能因为请求指纹等问题被限制").Description("WebView: 直接访问源地址，可能会因CORS等策略被拦截").Description("(总之这个功能槽点很多，默认使用WebView模式)")
-					ui.Field(c, "图片缓存上限（MB）", func() {
-						value := float64(s.prefs.ImageCacheLimit)
-						if ui.NumberInput(c, &value, 32, 512, 16).Changed() {
-							s.prefs.ImageCacheLimit = int(math.Round(value))
+					ui.Field("图片缓存上限（MB）", func() {
+						value := ui.NewSignal(float64(s.prefs.ImageCacheLimit))
+						ui.NumberInput(value, 32, 512, 16).OnChange(func() {
+							s.prefs.ImageCacheLimit = int(math.Round(value.Get()))
 							changed = true
-						}
+						})
 					}).Description(cacheUsageDescription(s.storage))
 				})
 
-				ui.Fieldset(c, "链接", func() {
-					ui.Field(c, "打开文章链接", func() {
-						ui.RadioGroup(c, func() {
-							if ui.Radio(c, &s.prefs.OpenLinks,
-								app.OpenLinksBrowser, "系统浏览器").Changed() {
+				ui.Fieldset("链接", func() {
+					ui.Field("打开文章链接", func() {
+						openLinks := ui.NewSignal(s.prefs.OpenLinks)
+						ui.RadioGroup(func() {
+							ui.Radio(openLinks,
+								app.OpenLinksBrowser, "系统浏览器").OnChange(func() {
+								s.prefs.OpenLinks = openLinks.Get()
 								changed = true
-							}
-							if ui.Radio(c, &s.prefs.OpenLinks,
-								app.OpenLinksWindow, "应用内窗口").Changed() {
+							})
+							ui.Radio(openLinks,
+								app.OpenLinksWindow, "应用内窗口").OnChange(func() {
+								s.prefs.OpenLinks = openLinks.Get()
 								changed = true
-							}
+							})
 						})
 					})
 				})
 
-				ui.Fieldset(c, "数据", func() {
-					ui.Column(c).Gap(8).Children(func() {
-						ui.Text(c, "数据目录").TextColor(theme.TextMuted)
-						ui.Text(c, s.callbacks.DataDir()).Selectable().Font("monospace")
-						ui.Text(c, dbSizeDescription(s.storage)).TextColor(theme.TextMuted)
-						ui.Row(c).Gap(8).Children(func() {
-							if ui.Button(c, "打开数据目录").Clicked() {
+				ui.Fieldset("数据", func() {
+					ui.Column().Style(style.Gap(8)).Children(func() {
+						// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("数据目录").Style(style.TextColor(theme.TextMuted))
+						ui.Text(s.callbacks.DataDir()).Selectable().Style(style.Font("monospace"))
+						// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(dbSizeDescription(s.storage)).Style(style.TextColor(theme.TextMuted))
+						ui.Row().Style(style.Gap(8)).Children(func() {
+							ui.Button("打开数据目录").OnClick(func() {
 								if err := s.callbacks.OpenDataDir(); err != nil {
-									s.fail(c, err)
+									s.fail(err)
 								}
-							}
-							if ui.Button(c, "导出 OPML…").Clicked() {
+							})
+							ui.Button("导出 OPML…").OnClick(func() {
 								path, err := s.callbacks.ExportOPML(s.window)
 								if err != nil {
-									s.fail(c, err)
+									s.fail(err)
 								} else if path != "" {
-									s.succeed(c, "已导出订阅列表")
+									s.succeed("已导出订阅列表")
 								}
-							}
+							})
 						})
 					})
 				})
 			})
 		})
 
-		ui.Box(c).Height(1).Shrink(0).Background(theme.Border)
-		ui.Row(c).Shrink(0).Padding(12, 20).Gap(12).AlignItems(ui.Center).Children(func() {
+		// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Height(1), style.NoShrink(true), style.Background(theme.Border))
+		ui.Row().Style(style.NoShrink(true), style.Padding(12, 20), style.Gap(12), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case s.err != "":
-				ui.Text(c, s.err).TextColor(theme.Danger).Grow(1)
+				// TODO(mygo 1.0): .TextColor(theme.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(s.err).Style(style.TextColor(theme.Danger), style.Grow(1))
 			case s.notice != "" && time.Now().Before(s.noticeAt):
-				ui.Text(c, s.notice).TextColor(theme.TextMuted).Grow(1)
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(s.notice).Style(style.TextColor(theme.TextMuted), style.Grow(1))
 			default:
-				ui.Textf(c, "更改会自动保存").TextColor(theme.TextMuted).Grow(1)
+				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Textf("更改会自动保存").Style(style.TextColor(theme.TextMuted), style.Grow(1))
 				s.notice = ""
 			}
-			if ui.Button(c, "关闭").Clicked() && s.window != nil {
-				s.window.Close()
-			}
+			ui.Button("关闭").OnClick(func() {
+				if s.window != nil {
+					s.window.Close()
+				}
+			})
 		})
 	})
 
 	if changed {
-		s.save(c)
+		s.save()
 	}
 }
 
 // refreshStorage reloads the disk usage snapshot at most every five seconds
 // so the window stays current while it is open.
-func (s *settingsView) refreshStorage(c *ui.Context) {
+func (s *settingsView) refreshStorage() {
+	c := ui.Current()
 	if s.callbacks.StorageUsage == nil {
 		return
 	}
@@ -298,36 +327,40 @@ func (s *settingsView) refreshStorage(c *ui.Context) {
 	}
 	s.storage = s.callbacks.StorageUsage()
 	s.storageAt = time.Now()
-	c.After(5*time.Second + 10*time.Millisecond)
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
+	c.After(5*time.Second+10*time.Millisecond, func() { s.refreshStorage() })
 }
 
 // save persists the current draft and refreshes the form with normalized
 // values.
-func (s *settingsView) save(c *ui.Context) {
+func (s *settingsView) save() {
 	stored, err := s.callbacks.Save(s.prefs)
 	if err != nil {
-		s.fail(c, err)
+		s.fail(err)
 		return
 	}
 	s.prefs = stored
 	s.err = ""
-	s.succeed(c, "已保存")
+	s.succeed("已保存")
 }
 
 // succeed shows a short confirmation in the footer.
-func (s *settingsView) succeed(c *ui.Context, message string) {
+func (s *settingsView) succeed(message string) {
+	c := ui.Current()
 	s.err = ""
 	s.notice = message
 	s.noticeAt = time.Now().Add(2 * time.Second)
-	c.After(2*time.Second + 10*time.Millisecond)
-	c.Invalidate()
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
+	// TODO(mygo1.0 S2): clear the notice from a signal so the footer updates
+	c.After(2*time.Second+10*time.Millisecond, func() {})
+	// TODO(mygo1.0 S2): c.Invalidate is gone; drive the footer from a signal (S2)
 }
 
 // fail shows an inline error and keeps the current draft editable.
-func (s *settingsView) fail(c *ui.Context, err error) {
+func (s *settingsView) fail(err error) {
 	s.notice = ""
 	s.err = fmt.Sprintf("操作失败：%v", err)
-	c.Invalidate()
+	// TODO(mygo1.0 S2): c.Invalidate is gone; drive the footer from a signal (S2)
 }
 
 // dbSizeDescription renders the database size line of the data fieldset.
@@ -408,23 +441,25 @@ func fontFamilyValue(text string) string {
 // typed. The draft commits when an option is chosen or the input loses
 // focus, so typing does not save on every keystroke. It reports whether the
 // stored value changed.
-func (s *settingsView) fontFamilyField(c *ui.Context, theme *ui.Theme, label string, draft *string, current *string) bool {
+func (s *settingsView) fontFamilyField(theme *ui.Theme, label string, draft *string, current *string) bool {
 	changed := false
-	ui.Field(c, label, func() {
-		cb := ui.ComboboxBase(c, draft)
-		cb.Input.Placeholder("系统默认").Label(label).AutoComplete(ui.AutoCompleteList)
+	ui.Field(label, func() {
+		// TODO(mygo1.0 S2): draft stays a plain *string here; the combobox gets a one-shot copy until the form moves onto signals
+		cb := ui.ComboboxBase(ui.NewSignal(*draft))
+		cb.Input.Placeholder("系统默认").AutoComplete(ui.AutoCompleteList).Label(label)
 		cb.Popup(func(panel ui.Element) {
-			panel.Padding(4).Background(theme.Surface).Border(1, theme.Border)
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+			panel.Style(style.Padding(4), style.Background(theme.Surface), style.BorderWidth(1), style.BorderColor(theme.Border))
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, option := range fontFamilyOptions {
-				item := cb.Item(option.value).Padding(6, 10)
-				if item.Highlighted() {
-					item.Background(theme.Accent).TextColor(theme.AccentText)
-				}
-				item.Children(func() { ui.Text(c, option.label) })
+				item := cb.Item(option.value).Style(style.Padding(6, 10), style.Checked(style.Background(theme.Accent), style.TextColor(theme.AccentText)))
+				item.Children(func() { ui.Text(option.label) })
 			}
 		})
 		commit := false
-		if chosen, ok := cb.Chosen(); ok {
+		if chosen, ok := cb.Highlighted(); ok {
 			*draft = fontFamilyLabel(chosen)
 			commit = true
 		}

@@ -43,8 +43,8 @@ func TestSidebarMatchesWebviewTextSize(t *testing.T) {
 	sidebar := New(model, Callbacks{})
 
 	var fontSize float32
-	tester := ui.NewTester(func(c *ui.Context) {
-		fontSize = sidebar.Theme(c).FontSize
+	tester := ui.NewTester(func() {
+		fontSize = sidebar.Theme().FontSize
 	}, 280, 520)
 	tester.Frame()
 

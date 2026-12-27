@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/protocol"
 	"github.com/egoist/mygo/ui"
 
 	appcore "github.com/sdttttt/ressu/core/app"
@@ -94,7 +95,7 @@ func Run() {
 		fatal("article media cache open failed", err)
 	}
 	defer func() { _ = articleMedia.Close() }()
-	if err := mygo.Protocol.Handle(appcore.MediaScheme, articleMedia.Handler()); err != nil {
+	if err := protocol.Handle(appcore.MediaScheme, articleMedia.Handler()); err != nil {
 		fatal("media protocol registration failed", err)
 	}
 

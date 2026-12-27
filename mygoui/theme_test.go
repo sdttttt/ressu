@@ -24,11 +24,11 @@ func TestComponentThemesIgnoreInheritedTextScale(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var sidebarSize, postListSize float32
-			view := func(c *ui.Context) {
-				outer := appsidebar.Theme(c, app.ThemeSystem, test.fontSize, "")
-				ui.Themed(c, outer).Children(func() {
-					sidebarSize = appsidebar.Theme(c, app.ThemeSystem, test.fontSize, "").FontSize
-					postListSize = guitheme.PostTheme(c, app.ThemeSystem, test.fontSize, "").FontSize
+			view := func() {
+				outer := appsidebar.Theme(app.ThemeSystem, test.fontSize, "")
+				ui.Themed(outer).Children(func() {
+					sidebarSize = appsidebar.Theme(app.ThemeSystem, test.fontSize, "").FontSize
+					postListSize = guitheme.PostTheme(app.ThemeSystem, test.fontSize, "").FontSize
 				})
 			}
 
