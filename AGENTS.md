@@ -92,7 +92,7 @@ mygo.config.ts           MyGO CLI 配置（defineConfig 类型化；版本号取
 | `bun run build:web`  | 只构建前端到 `webview/dist`（调试用）                     |
 | `bun run generate:licenses` | 重新生成开源许可数据 `mygoui/about/licenses.json`（生成物，需提交） |
 | `bun run build` | 按 `buildCommand` 构建前端、内嵌并打包到 `build/`         |
-| `bunx mygo vet`   | MyGO 的 Go vet 与原生 UI 生命周期检查；未接入 CI          |
+| `bunx mygo vet`   | MyGO 的 Go vet 与原生 UI 生命周期检查（CI test job 的 Linux 上运行） |
 
 注意：
 

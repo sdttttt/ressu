@@ -61,6 +61,10 @@ jobs:
             exit 1
           fi
 
+      - name: Mygo vet
+        if: runner.os == 'Linux'
+        run: bunx mygo vet
+
       - name: Go tests
         run: go test ./...
 
@@ -191,11 +195,14 @@ jobs:
             -name '*.zip' -o \
             -name '*-setup-*.exe' -o \
             -name '*.deb' -o \
+            -name '*.rpm' -o \
             -name '*.tar.gz' \
           \) -exec cp {} release-assets/ \;
           test -n "$(find release-assets -maxdepth 1 -type f -print -quit)"
-          find release-assets -maxdepth 1 -type f -print0 | sort -z | \
-            xargs -0 sha256sum > release-assets/SHA256SUMS
+          # Exclude the checksum file itself: the redirection above creates
+          # it before find walks the directory.
+          find release-assets -maxdepth 1 -type f -not -name SHA256SUMS -print0 | \
+            sort -z | xargs -0 sha256sum > release-assets/SHA256SUMS
 
       - uses: softprops/action-gh-release@v3
         with:
