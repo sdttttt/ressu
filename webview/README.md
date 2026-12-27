@@ -2,7 +2,7 @@
 
 Vite + SolidJS + TypeScript（最小依赖），Bun 管理依赖，产物由 MyGO 内嵌进系统
 WebView。页面**没有网络权限**：所有数据走生成的类型化绑定（`src/mygo.ts`），事件来自
-唯一的 `app:event` 通道。开发期 vite dev server 的 HMR 是唯一例外，产物代码不得包含
+按事件类型生成的 `events.*` 通道。开发期 vite dev server 的 HMR 是唯一例外，产物代码不得包含
 任何网络 API 调用。
 
 ## 目录结构
@@ -39,9 +39,10 @@ WebView。页面**没有网络权限**：所有数据走生成的类型化绑定
 | `links.ts` / `enclosures.ts` | 纯函数（外链过滤、附件名/大小），配 vitest 用例     |
 | `styles.css`         | 排版、主题 token、层与进度条样式                            |
 
-- 状态集中在 `store.ts`：`prefs`/`post`/`layers` 三个 signal；事件 revision 与请求
-  requestId 是非响应式计数器。dispatcher 按 `eid` 路由，丢弃 `revision` 不递增的事件。
-  消费分支：`state.snapshot`/`appearance.changed`/`prefs.changed`、`selection.changed`
+- 状态集中在 `store.ts`：`prefs`/`post`/`layers` 三个 signal；打开文章的请求 requestId
+  是非响应式计数器。事件按类型订阅（`events.*.on`），mygo 的每窗口 FIFO 保证页面按
+  发布顺序消费，快照（`state.snapshot`）先于其后的增量事件。
+  消费的事件：`state.snapshot`/`appearance.changed`/`prefs.changed`、`selection.changed`
   （清空文章栈）、`post.selected`（打开正文）、`post.fulltext`（匹配当前文章时替换正文）。
 - **文章层栈**：`Layer` 类持有 `kind`/`post` 两个 signal 与非响应式字段（element、
   animation、swap）；`<For>` 按对象身份复用 DOM，被盖住的层保留滚动位置。换篇动画由

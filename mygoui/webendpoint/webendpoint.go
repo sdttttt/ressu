@@ -11,10 +11,6 @@ import (
 	"github.com/sdttttt/ressu/core/app"
 )
 
-// AppEvent is the only event channel the Go side broadcasts to pages. The Hub
-// sinks into it so the event package stays free of UI-framework imports.
-var AppEvent = mygo.NewEvent[app.Event]("app:event")
-
 // ErrNoSnapshotWindow reports that the snapshot caller window is unavailable.
 var ErrNoSnapshotWindow = errors.New("no snapshot window")
 

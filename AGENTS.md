@@ -112,8 +112,9 @@ mygo.config.ts           MyGO CLI 配置（defineConfig 类型化；版本号取
 
 几条跨层铁律：
 
-- Go 只声明一个广播通道 `app:event`（载荷 `app.Event`，Hub 串行发布：revision →
-  更新 `status.Model` 镜像 → sink 广播）。不要绕过 Hub，不要新增第二个通道。
+- 每类事件一个类型化通道：`mygoui/webendpoint/events.go` 声明各 `mygo.NewEvent[T]`，
+  Hub 串行发布（revision → 更新 `status.Model` 镜像 → sink 按类型 fan-out 到对应通道）。
+  不要绕过 Hub；`core` 不 import mygo，事件通道只在 `mygoui/webendpoint` 声明。
 - 事件分两类：`sync.*`、`feeds.changed`、`posts.changed`、`selection.changed`、
   `post.selected`、`post.updated` 是领域事件，任何前端都要消费；`appearance.changed`、
   `prefs.changed` 是视图事件，由桌面壳发布，移植其他前端可忽略。

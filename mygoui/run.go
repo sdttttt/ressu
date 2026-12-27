@@ -114,7 +114,7 @@ func Run() {
 	statusModel.SetListPercent(listPercent)
 	statusModel.SetPostSort(prefs.PostSort)
 	statusModel.SetSidebarTab(prefs.SidebarTab)
-	hub := appcore.NewHub(statusModel, webendpoint.AppEvent.Broadcast)
+	hub := appcore.NewHub(statusModel, webendpoint.BroadcastEvent)
 	// Refreshes run on the queue: same-key submissions merge while one is
 	// pending or running, and Close on the exit path cancels the batch in
 	// flight. Register the Close before the store's so a finishing task

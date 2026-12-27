@@ -99,8 +99,26 @@ type TaskState struct {
 	Err   string `json:"err"`
 }
 
-// Event is the single payload used by every Go-to-frontend broadcast. EID
-// decides which fields consumers read; the other sections are null.
+// StateSnapshot is the complete state a page restoring from scratch needs:
+// the subscription list, the appearance and the reader selection.
+type StateSnapshot struct {
+	Feeds      *appstatus.FeedsSnapshot `json:"feeds"`
+	Appearance *Appearance              `json:"appearance"`
+	Selection  *Selection               `json:"selection"`
+}
+
+// PostSelected is the article a reader surface selected. Direction tells
+// surfaces how the new post relates to the previous selection in the
+// loaded list: 1 later, -1 earlier, 0 unknown.
+type PostSelected struct {
+	Selection PostSelection     `json:"selection"`
+	Direction int               `json:"direction"`
+	Post      store.PostSummary `json:"post"`
+}
+
+// Event is the payload the Hub hands to its sink. EID decides which fields
+// are set; the other sections are nil. webendpoint fans each EID out to
+// its own typed frontend event.
 type Event struct {
 	EID           EventID                  `json:"eid"`
 	Revision      uint64                   `json:"revision"`

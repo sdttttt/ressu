@@ -22,35 +22,6 @@ export interface Enclosure {
   length: number;
 }
 
-/**
- * Event is the single payload used by every Go-to-frontend broadcast. EID
- * decides which fields consumers read; the other sections are null.
- */
-export interface Event {
-  eid: EventID;
-  revision: number;
-  occurredAt: string;
-  feeds: FeedsSnapshot | null;
-  posts: PostsChanged | null;
-  tags: TagsChanged | null;
-  appearance: Appearance | null;
-  prefs: Prefs | null;
-  selection: Selection | null;
-  postSelection: PostSelection | null;
-  /**
-   * Direction is where the selected post sits relative to the previously
-   * selected one in the loaded list: 1 later, -1 earlier, 0 unknown.
-   * Only EventPostSelected sets it.
-   */
-  direction: number;
-  post: PostSummary | null;
-  fullText: FullText | null;
-  task: TaskState | null;
-}
-
-/** EventID identifies how consumers should interpret an Event. */
-export type EventID = "state.snapshot" | "feeds.changed" | "posts.changed" | "tags.changed" | "selection.changed" | "post.selected" | "post.updated" | "post.fulltext" | "task.started" | "task.progress" | "task.finished" | "appearance.changed" | "prefs.changed";
-
 /** Feed is a subscription and the metadata of its channel. */
 export interface Feed {
   id: number;
@@ -181,6 +152,17 @@ export interface PostQuery {
   sortBy: SortField;
 }
 
+/**
+ * PostSelected is the article a reader surface selected. Direction tells
+ * surfaces how the new post relates to the previous selection in the
+ * loaded list: 1 later, -1 earlier, 0 unknown.
+ */
+export interface PostSelected {
+  selection: PostSelection;
+  direction: number;
+  post: PostSummary;
+}
+
 /** PostSelection identifies the article selected by any reader surface. */
 export interface PostSelection {
   feedId: number;
@@ -295,6 +277,16 @@ export type SortField = "published" | "fetched";
 
 /** SortOrder determines whether Posts.List returns newest or oldest first. */
 export type SortOrder = "desc" | "asc";
+
+/**
+ * StateSnapshot is the complete state a page restoring from scratch needs:
+ * the subscription list, the appearance and the reader selection.
+ */
+export interface StateSnapshot {
+  feeds: FeedsSnapshot | null;
+  appearance: Appearance | null;
+  selection: Selection | null;
+}
 
 /** SyncSummary is what a refresh of every feed did. */
 export interface SyncSummary {
@@ -454,9 +446,33 @@ export const Status = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  /** StateSnapshotEvent replaces every piece of page state on attach. */
+  stateSnapshot: event<StateSnapshot>("state.snapshot"),
+  /** FeedsChangedEvent carries the complete subscription state. */
+  feedsChanged: event<FeedsSnapshot>("feeds.changed"),
+  /** PostsChangedEvent says which feed's posts changed. */
+  postsChanged: event<PostsChanged>("posts.changed"),
+  /** TagsChangedEvent carries the complete tag registry. */
+  tagsChanged: event<TagsChanged>("tags.changed"),
+  /** AppearanceChangedEvent carries the theme and interface fonts. */
+  appearanceChanged: event<Appearance>("appearance.changed"),
+  /** PrefsChangedEvent carries the complete preferences. */
+  prefsChanged: event<Prefs>("prefs.changed"),
+  /** SelectionChangedEvent carries the selected feed or tag. */
+  selectionChanged: event<Selection>("selection.changed"),
+  /** PostSelectedEvent carries the selected article. */
+  postSelected: event<PostSelected>("post.selected"),
+  /** PostUpdatedEvent carries an article's read or starred state. */
+  postUpdated: event<PostSummary>("post.updated"),
+  /** PostFullTextEvent carries an article body extracted on demand. */
+  postFulltext: event<FullText>("post.fulltext"),
+  /** TaskStartedEvent announces that a background task began running. */
+  taskStarted: event<TaskState>("task.started"),
+  /** TaskProgressEvent reports the progress of a running task. */
+  taskProgress: event<TaskState>("task.progress"),
   /**
-   * AppEvent is the only event channel the Go side broadcasts to pages. The Hub
-   * sinks into it so the event package stays free of UI-framework imports.
+   * TaskFinishedEvent announces the end of a background task. A non-empty
+   * Err marks a failure or a cancellation.
    */
-  appEvent: event<Event>("app:event"),
+  taskFinished: event<TaskState>("task.finished"),
 } as const;

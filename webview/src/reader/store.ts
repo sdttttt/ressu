@@ -4,10 +4,12 @@ import { Posts, Settings, Status, events } from "../mygo";
 import type {
   Appearance,
   Enclosure,
-  Event as AppEvent,
+  FullText,
   Post,
+  PostSelected,
   PostSelection,
   Prefs,
+  StateSnapshot,
 } from "../mygo";
 import { externalHref } from "./links";
 
@@ -49,12 +51,9 @@ export class Layer {
   }
 }
 
-interface ReaderState {
-  revision: number;
-  request: number;
-}
-
-const state: ReaderState = { revision: 0, request: 0 };
+// Bumped on every open-post request; replies from a superseded request
+// are dropped.
+let requestCounter = 0;
 
 // Matches store.DefaultPrefs; the real preferences arrive from Settings.get
 // at startup and with every prefs.changed event.
@@ -333,7 +332,7 @@ const scheduleRetire = (layer: Layer, swap: number) => {
 
 export const clearPost = () => {
   setPost(null);
-  state.request += 1;
+  requestCounter += 1;
   for (const layer of layers()) {
     stopLayerAnimation(layer);
   }
@@ -366,7 +365,7 @@ const samePost = (first: PostSelection, second: PostSelection): boolean =>
  * runs keep animating instead of waiting on `Posts.get`.
  */
 const openPost = (selection: PostSelection, direction: number) => {
-  const requestId = ++state.request;
+  const requestId = ++requestCounter;
   const covered = topLayer();
 
   if (covered && samePost(covered.selection, selection)) {
@@ -395,7 +394,7 @@ const openPost = (selection: PostSelection, direction: number) => {
 const loadIntoLayer = async (layer: Layer, requestId: number) => {
   try {
     const loaded = await Posts.get(layer.selection.feedId, layer.selection.guid);
-    if (requestId !== state.request) return;
+    if (requestId !== requestCounter) return;
     if (!layers().includes(layer)) return;
     // Post.Content is sanitized HTML; Post.Summary is plain text that must
     // never be parsed as markup.
@@ -407,7 +406,7 @@ const loadIntoLayer = async (layer: Layer, requestId: number) => {
     setPost(loaded);
     updateProgress();
   } catch (error) {
-    if (requestId !== state.request) return;
+    if (requestId !== requestCounter) return;
     restoreCovered(layer);
     notifyError("无法打开文章", error);
   }
@@ -470,56 +469,62 @@ export const notifyOpenError = (message: string, error: unknown) => {
   notifyError(message, error);
 };
 
-const handleEvent = (event: AppEvent) => {
-  if (event.revision <= state.revision) return;
-  state.revision = event.revision;
+// The page consumes the typed events that concern the article stack; the
+// native surfaces own the rest. mygo enqueues every broadcast of a window
+// into one FIFO, so events observe publish order across channels: the
+// full snapshot answering Status.pageReady always precedes the increments
+// that follow it, and each message is delivered exactly once.
+const handleSnapshot = (snapshot: StateSnapshot) => {
+  if (snapshot.appearance) applyAppearance(snapshot.appearance);
+};
 
-  switch (event.eid) {
-    case "state.snapshot":
-      if (event.appearance) applyAppearance(event.appearance);
-      break;
-    case "appearance.changed":
-      applyAppearance(event.appearance);
-      break;
-    case "prefs.changed":
-      applyPrefs(event.prefs);
-      break;
-    case "selection.changed":
-      clearPost();
-      break;
-    case "post.selected":
-      if (event.postSelection) {
-        openPost(event.postSelection, event.direction || 0);
-      }
-      break;
-    case "post.fulltext": {
-      // FullText content is cleaned on the Go side, like Post.Content.
-      const fullText = event.fullText;
-      const layer = topLayer();
-      if (!fullText || !layer || !samePost(layer.selection, fullText)) break;
-      const current = layer.post();
-      if (current) {
-        layer.setPost({ ...current, html: fullText.content });
-      }
-      const open = post();
-      if (open && samePost(open, fullText)) {
-        setPost({ ...open, content: fullText.content });
-      }
-      updateProgress();
-      break;
-    }
+const handleAppearance = (appearance: Appearance) => {
+  applyAppearance(appearance);
+};
+
+const handlePrefs = (next: Prefs) => {
+  applyPrefs(next);
+};
+
+const handleSelection = () => {
+  clearPost();
+};
+
+const handlePostSelected = (selected: PostSelected) => {
+  openPost(selected.selection, selected.direction || 0);
+};
+
+const handleFullText = (fullText: FullText) => {
+  // FullText content is cleaned on the Go side, like Post.Content.
+  const layer = topLayer();
+  if (!layer || !samePost(layer.selection, fullText)) return;
+  const current = layer.post();
+  if (current) {
+    layer.setPost({ ...current, html: fullText.content });
   }
+  const open = post();
+  if (open && samePost(open, fullText)) {
+    setPost({ ...open, content: fullText.content });
+  }
+  updateProgress();
 };
 
 /** Wire the store to the runtime: events, preferences, page-ready. */
 export const startStore = async () => {
   applyAppearanceFromPrefs();
-  const unsubscribe = events.appEvent.on(handleEvent);
+  const unsubscriptions = [
+    events.stateSnapshot.on(handleSnapshot),
+    events.appearanceChanged.on(handleAppearance),
+    events.prefsChanged.on(handlePrefs),
+    events.selectionChanged.on(handleSelection),
+    events.postSelected.on(handlePostSelected),
+    events.postFulltext.on(handleFullText),
+  ];
   try {
     applyPrefs(await Settings.get());
     await Status.pageReady();
   } catch (error) {
     notifyError("无法读取本地数据", error);
   }
-  return unsubscribe;
+  return () => unsubscriptions.forEach((unsubscribe) => unsubscribe());
 };

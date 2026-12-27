@@ -70,7 +70,7 @@ macOS 菜单；根包还做主窗布局、状态栏和 `NativeUI`；侧栏、文
 - 重建后的页面走正常启动流程：`Status.PageReady` 推 `state.snapshot` 全量恢复状态，
   并在有选中文章时补发一条 `post.selected`（`core/internal/service/status.go`），
   正文自动恢复显示。文章栈滚动位置等纯视图状态不保留。
-- 挂起期间 `app:event` 广播对阅读页是空操作，无副作用；快照采集/预览是独立窗口，
+- 挂起期间事件广播对阅读页是空操作，无副作用；快照采集/预览是独立窗口，
   不受影响。
 
 ## 原生设置窗口（settings）

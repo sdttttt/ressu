@@ -182,10 +182,46 @@ var NewStatusModel = status.New
 
 // Event types and constructor.
 type (
-	// Event is the unified broadcast envelope.
+	// Event is the unified payload the Hub hands to its sink.
 	Event = event.Event
 	// Hub publishes events serially to its sink.
 	Hub = event.Hub
+	// Appearance is the reader's theme, interface font size and interface
+	// font family.
+	Appearance = event.Appearance
+	// FullText is an article body extracted on demand.
+	FullText = event.FullText
+	// PostsChanged says which feed's posts changed, and how many are new.
+	PostsChanged = event.PostsChanged
+	// PostSelected is the article a reader surface selected, with the
+	// direction of the change in the loaded list.
+	PostSelected = event.PostSelected
+	// Selection is the view the reader selected: one feed or one tag.
+	Selection = event.Selection
+	// StateSnapshot is the complete state a page restoring from scratch
+	// needs.
+	StateSnapshot = event.StateSnapshot
+	// TagsChanged carries the complete tag registry.
+	TagsChanged = event.TagsChanged
+	// TaskState is the lifecycle state of one background task.
+	TaskState = event.TaskState
+)
+
+// Event IDs carried by Event.EID.
+const (
+	EventStateSnapshot     = event.EventStateSnapshot
+	EventFeedsChanged      = event.EventFeedsChanged
+	EventPostsChanged      = event.EventPostsChanged
+	EventTagsChanged       = event.EventTagsChanged
+	EventSelectionChanged  = event.EventSelectionChanged
+	EventPostSelected      = event.EventPostSelected
+	EventPostUpdated       = event.EventPostUpdated
+	EventPostFullText      = event.EventPostFullText
+	EventTaskStarted       = event.EventTaskStarted
+	EventTaskProgress      = event.EventTaskProgress
+	EventTaskFinished      = event.EventTaskFinished
+	EventAppearanceChanged = event.EventAppearanceChanged
+	EventPrefsChanged      = event.EventPrefsChanged
 )
 
 // NewHub creates the event hub on top of the status mirror.
