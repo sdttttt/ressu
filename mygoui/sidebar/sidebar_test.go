@@ -196,95 +196,136 @@ func assertSelection(t *testing.T, selections <-chan int64, want int64) {
 	}
 }
 
-func TestSelectionPillSlidesBetweenFeeds(t *testing.T) {
+func TestSidebarClicksSelectTags(t *testing.T) {
 	model := app.NewStatusModel("")
 	model.SetFeeds(app.StatusFeedsSnapshot{
-		Feeds: []app.Feed{
-			{ID: 1, Title: "源一", URL: "https://example.com/one"},
-			{ID: 2, Title: "源二", URL: "https://example.com/two"},
-		},
+		Feeds:  []app.Feed{{ID: 1, Title: "测试源", URL: "https://example.com/feed"}},
 		Unread: 2,
 	})
-	model.SetCurrentFeed(1)
+	model.SetTags([]app.Tag{
+		{ID: 1, Name: "甲标签", Color: "red"},
+		{ID: 2, Name: "乙标签", Color: "blue"},
+	})
+	model.SetSidebarTab(app.SidebarTabTags)
+	selections := make(chan int64, 4)
 	sidebar := New(model, Callbacks{
 		Icon: func(context.Context, int64) (app.Icon, error) {
 			return app.Icon{}, app.ErrNotFound
 		},
+		SelectTag: func(tagID int64) { selections <- tagID },
 	})
 
 	tester := ui.NewTester(sidebar.View, 280, 520)
 	tester.Frame()
-	pillStart, ok := tester.Find("选中订阅源")
-	if !ok {
-		t.Fatal("the selection pill is missing")
-	}
-	rowStart, ok := tester.Find("源一")
-	if !ok {
-		t.Fatal("the first feed row is missing")
-	}
-	// The pill sits behind the selected row; the offset from the row text
-	// is the same for every row of equal height.
-	offset := pillStart.Y - rowStart.Y
 
-	model.SetCurrentFeed(2)
-	tester.Frame()
-	pillMid, _ := tester.Find("选中订阅源")
-	if pillMid.Y != pillStart.Y {
-		t.Errorf("the pill jumped without time advancing: %v -> %v", pillStart.Y, pillMid.Y)
+	if err := tester.Click("甲标签"); err != nil {
+		t.Fatalf("click tag: %v", err)
 	}
+	select {
+	case got := <-selections:
+		if got != 1 {
+			t.Fatalf("tag selection = %d; want 1", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the tag selection was not reported")
+	}
+	model.SetCurrentTag(1)
+	tester.Frame()
 
-	tester.Advance(2 * time.Second)
-	tester.Frame()
-	pillEnd, _ := tester.Find("选中订阅源")
-	rowEnd, ok := tester.Find("源二")
-	if !ok {
-		t.Fatal("the second feed row is missing")
+	// Clicking the chosen tag again keeps its view: unselecting a tag
+	// happens through its deletion or the all-posts row.
+	if err := tester.Click("甲标签"); err != nil {
+		t.Fatalf("click chosen tag: %v", err)
 	}
-	// Text baselines snap fractionally per row, so compare within a small
-	// tolerance rather than exactly.
-	if offsetEnd := pillEnd.Y - rowEnd.Y; offsetEnd < offset-0.01 || offsetEnd > offset+0.01 {
-		t.Errorf("the pill did not slide to the second row: offset %v, want %v", offsetEnd, offset)
+	tester.Frame()
+	select {
+	case got := <-selections:
+		t.Fatalf("re-clicking the chosen tag reported %d", got)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 
-func TestSelectionPillJumpsWhenReduceMotion(t *testing.T) {
+func TestSidebarClicksAllPostsRow(t *testing.T) {
 	model := app.NewStatusModel("")
-	model.SetReduceMotion(true)
+	model.SetFeeds(app.StatusFeedsSnapshot{
+		Feeds:  []app.Feed{{ID: 1, Title: "测试源", URL: "https://example.com/feed"}},
+		Unread: 2,
+	})
+	model.SetTags([]app.Tag{
+		{ID: 1, Name: "甲标签", Color: "red"},
+		{ID: 2, Name: "乙标签", Color: "blue"},
+	})
+	model.SetSidebarTab(app.SidebarTabTags)
+	model.SetCurrentTag(1)
+	selections := make(chan int64, 2)
+	sidebar := New(model, Callbacks{
+		Icon: func(context.Context, int64) (app.Icon, error) {
+			return app.Icon{}, app.ErrNotFound
+		},
+		SelectTag: func(tagID int64) { selections <- tagID },
+	})
+
+	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester.Frame()
+
+	if err := tester.Click("全部文章"); err != nil {
+		t.Fatalf("click all-posts row: %v", err)
+	}
+	select {
+	case got := <-selections:
+		if got != aggregateFeedID {
+			t.Fatalf("all-posts selection = %d; want %d", got, aggregateFeedID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the all-posts selection was not reported")
+	}
+}
+
+func TestSidebarKeyboardMovesSelection(t *testing.T) {
+	model := app.NewStatusModel("")
 	model.SetFeeds(app.StatusFeedsSnapshot{
 		Feeds: []app.Feed{
 			{ID: 1, Title: "源一", URL: "https://example.com/one"},
 			{ID: 2, Title: "源二", URL: "https://example.com/two"},
 		},
-		Unread: 2,
 	})
-	model.SetCurrentFeed(1)
+	selections := make(chan int64, 2)
 	sidebar := New(model, Callbacks{
 		Icon: func(context.Context, int64) (app.Icon, error) {
 			return app.Icon{}, app.ErrNotFound
 		},
+		Select: func(feedID int64) { selections <- feedID },
 	})
+	model.SetCurrentFeed(1)
 
 	tester := ui.NewTester(sidebar.View, 280, 520)
 	tester.Frame()
-	pillStart, ok := tester.Find("选中订阅源")
-	if !ok {
-		t.Fatal("the selection pill is missing")
+	if err := tester.Click("源二"); err != nil {
+		t.Fatalf("click second feed: %v", err)
 	}
-	rowStart, ok := tester.Find("源一")
-	if !ok {
-		t.Fatal("the first feed row is missing")
+	select {
+	case got := <-selections:
+		if got != 2 {
+			t.Fatalf("click selection = %d; want 2", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the click selection was not reported")
 	}
-	offset := pillStart.Y - rowStart.Y
-
 	model.SetCurrentFeed(2)
 	tester.Frame()
-	pillEnd, _ := tester.Find("选中订阅源")
-	rowEnd, ok := tester.Find("源二")
-	if !ok {
-		t.Fatal("the second feed row is missing")
-	}
-	if offsetEnd := pillEnd.Y - rowEnd.Y; offsetEnd < offset-0.01 || offsetEnd > offset+0.01 {
-		t.Errorf("the pill did not jump to the second row: offset %v, want %v", offsetEnd, offset)
+
+	// With the sidebar focused by that click, the framework's Up arrow
+	// chooses the previous row; Changed forwards the new id to the model.
+	tester.Key(0, ui.KeyUp)
+	tester.Frame()
+
+	select {
+	case got := <-selections:
+		if got != 1 {
+			t.Fatalf("keyboard selection = %d; want 1", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the keyboard selection was not reported")
 	}
 }
 

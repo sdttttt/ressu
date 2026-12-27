@@ -31,10 +31,9 @@ const (
 	// textSize matches the webview's 13px list titles.
 	textSize = 13
 
-	// feedRowHeight and feedRowGap size one subscription row; the selection
-	// pill slides along their pitch.
-	feedRowHeight = 34
-	feedRowGap    = 2
+	// iconSlot is the side of the framework sidebar's icon square, which
+	// each row's leading decoration fills.
+	iconSlot = float32(16)
 
 	// tagDotSize is the side of a tag row's color dot.
 	tagDotSize = float32(10)
@@ -43,18 +42,42 @@ const (
 	iconTTL = 7 * 24 * time.Hour
 )
 
-// nativeTextSize is MyGO's default text size before system text scaling.
-var nativeTextSize = ui.LightTheme().FontSize
+// selectionAll is the sidebar id of the aggregate view, which shows the
+// posts of every subscription.
+const selectionAll = "all"
 
-// selectionSlide paces the selected feed's highlight. It is quicker than
-// the stock Snappy spring so keyboard runs keep up.
-var selectionSlide = ui.Animation{
-	Spring: ui.SpringOptions{Duration: 400 * time.Millisecond, Bounce: 0.15},
+// feedPrefix and tagPrefix prefix the selection ids of the feed and the tag
+// rows, which the selection id scheme keeps apart.
+const (
+	feedPrefix = "feed-"
+	tagPrefix  = "tag-"
+)
+
+// selectionID derives the sidebar's selection id from the snapshot: the
+// feed and the tag view name their row, everything else is the aggregate.
+func selectionID(snapshot app.Snapshot) string {
+	switch {
+	case snapshot.CurrentFeedID != 0:
+		return "feed-" + formatFeedID(snapshot.CurrentFeedID)
+	case snapshot.CurrentTagID != 0:
+		return "tag-" + formatFeedID(snapshot.CurrentTagID)
+	default:
+		return selectionAll
+	}
 }
+
+// placeholderIcon is an empty SVG occupying a sidebar item's icon square,
+// which keeps the framework label clear of the row's leading decoration:
+// a favicon the framework cannot draw (it only takes vectors), or a tag
+// dot, drawn on top of the slot instead.
+var placeholderIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>`))
 
 // poseSnap lands a pose at once, for the reduce-motion preference: a timed
 // animation of a millisecond instead of the Snappy spring.
 var poseSnap = ui.Animation{Duration: time.Millisecond}
+
+// nativeTextSize is MyGO's default text size before system text scaling.
+var nativeTextSize = ui.LightTheme().FontSize
 
 // Callbacks connects the native sidebar to application actions.
 type Callbacks struct {
@@ -460,6 +483,27 @@ func (s *Sidebar) iconButton(
 	})
 }
 
+// sidebarRowKind says which view a sidebar row switches the reader to.
+type sidebarRowKind int
+
+const (
+	// rowAll is the all-posts row of the tag pane.
+	rowAll sidebarRowKind = iota
+	// rowFeed is one subscription row.
+	rowFeed
+	// rowTag is one tag row.
+	rowTag
+)
+
+// sidebarRow is one item of the framework sidebar, kept beside its
+// selection id and kind so the clicks the framework does not consume —
+// re-clicking the chosen feed row — can still act on it.
+type sidebarRow struct {
+	id   string
+	kind sidebarRowKind
+	row  ui.Element
+}
+
 func (s *Sidebar) drawFeeds(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
 	feeds := visibleSidebarFeeds(snapshot.Feeds, s.search)
 	if len(feeds) == 0 {
@@ -474,119 +518,121 @@ func (s *Sidebar) drawFeeds(c *ui.Context, theme *ui.Theme, snapshot app.Snapsho
 		return
 	}
 
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Fill().Gap(feedRowGap).Children(func() {
-			s.drawSelectionPill(c, theme, snapshot, feeds)
-			for _, feed := range feeds {
-				s.drawFeed(c, theme, snapshot, feed)
-			}
-		})
-	})
+	modelSelection := selectionID(snapshot)
+	selection := modelSelection
+	var rows []sidebarRow
+	sidebar := ui.Sidebar(c, &selection, func() {
+		for _, feed := range feeds {
+			rows = append(rows, s.sidebarFeedRow(c, theme, snapshot, feed))
+		}
+	}).Grow(1)
+	s.applySidebarInput(modelSelection, selection, rows, sidebar)
 }
 
 // drawTags draws the tag pane: the all-posts row, then every tag in creation
 // order, each with its color dot, name and unread badge. Clicking a row
-// switches the reader to that tag's view; the selected row keeps its view
-// when clicked again, since unselecting a tag happens through its deletion
-// or the all-posts row. With no tag at all the pane collapses to the
-// empty-state hint alone — no all-posts row and no selection pill, since
-// there is nothing to switch back to or highlight. A filter that merely
-// hides every tag keeps the all-posts row.
+// switches the reader to that tag's view; clicking a chosen tag row keeps
+// the view, since unselecting a tag happens through its deletion or the
+// all-posts row. With no tag at all the pane collapses to the empty-state
+// hint alone — no all-posts row, since there is nothing to switch back to.
+// A filter that merely hides every tag keeps the all-posts row.
 func (s *Sidebar) drawTags(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
 	tags := visibleSidebarTags(snapshot.Tags, s.search)
 
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Fill().Gap(feedRowGap).Children(func() {
-			if len(snapshot.Tags) == 0 {
-				ui.Column(c).Grow(1).Center().Gap(4).Children(func() {
-					ui.Text(c, "还没有标签").TextColor(theme.TextMuted)
-					ui.Text(c, "选中文章文字或点击上方的 + 创建一个标签。").TextColor(theme.TextMuted)
-				})
-				return
-			}
-			s.drawTagSelectionPill(c, theme, snapshot, tags)
-			allSelected := snapshot.CurrentTagID == 0 && snapshot.CurrentFeedID == 0
-			s.drawAllPostsRow(c, theme, snapshot, allSelected)
-			switch {
-			case len(tags) == 0:
-				ui.Column(c).Grow(1).Center().Children(func() {
-					ui.Text(c, "没有匹配的标签").TextColor(theme.TextMuted)
-				})
-			default:
-				for _, tag := range tags {
-					s.drawTag(c, theme, snapshot, tag)
-				}
-			}
+	if len(snapshot.Tags) == 0 {
+		ui.Column(c).Grow(1).Center().Gap(4).Children(func() {
+			ui.Text(c, "还没有标签").TextColor(theme.TextMuted)
+			ui.Text(c, "选中文章文字或点击上方的 + 创建一个标签。").TextColor(theme.TextMuted)
 		})
-	})
+		return
+	}
+
+	modelSelection := selectionID(snapshot)
+	selection := modelSelection
+	var rows []sidebarRow
+	sidebar := ui.Sidebar(c, &selection, func() {
+		rows = append(rows, s.sidebarAllPostsRow(c, snapshot))
+		for _, tag := range tags {
+			rows = append(rows, s.sidebarTagRow(c, theme, snapshot, tag))
+		}
+	}).Grow(1)
+	if len(tags) == 0 {
+		ui.Text(c, "没有匹配的标签").TextColor(theme.TextMuted)
+	}
+	s.applySidebarInput(modelSelection, selection, rows, sidebar)
 }
 
-// drawAllPostsRow draws the row that switches back to the aggregate view.
-// The row keeps a fixed height, without Grow: next to the growing
-// empty-state hint column, a growing row splits space the scroll's
-// content column never had — the row stretches past the pill, which
-// stays one row tall, and its text slides off the highlight. Between
-// plain rows the growth is inert, which is why the feed and tag rows
-// keep theirs.
-func (s *Sidebar) drawAllPostsRow(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot, selected bool) {
-	row := ui.ButtonBase(c).
-		Key("tag-all-posts").
-		Height(feedRowHeight).
-		Padding(10, 8).
-		Radius(6)
-	row.Children(func() {
-		ui.Icon(c, appicon.File).Size(16, 16).TextColor(theme.TextMuted)
-		title := ui.Text(c, "全部文章").Grow(1).PaddingStart(10)
-		if selected {
-			title = title.Bold()
+// applySidebarInput reconciles the framework sidebar's choice with the
+// model. The selection pointer starts the frame at the snapshot's choice;
+// a click on another row or a keyboard move writes the new id into it
+// during the build, and Changed reports it, so this forwards the choice to
+// the application and the next frame's snapshot follows. The framework
+// swallows a click on the already chosen id — it writes nothing — but the
+// row's own Clicked state still fires; re-clicking the chosen feed row
+// returns the reader to the aggregate view, as the self-drawn rows did. A
+// chosen tag row or the all-posts row keeps their view, as before.
+func (s *Sidebar) applySidebarInput(
+	modelSelection, selection string,
+	rows []sidebarRow,
+	sidebar ui.Element,
+) {
+	if sidebar.Changed() && selection != modelSelection {
+		switch {
+		case selection == selectionAll:
+			s.runAsync(func() { s.callbacks.SelectTag(aggregateFeedID) })
+		case strings.HasPrefix(selection, feedPrefix):
+			if id, err := strconv.ParseInt(strings.TrimPrefix(selection, feedPrefix), 10, 64); err == nil {
+				s.runAsync(func() { s.callbacks.Select(id) })
+			}
+		case strings.HasPrefix(selection, tagPrefix):
+			if id, err := strconv.ParseInt(strings.TrimPrefix(selection, tagPrefix), 10, 64); err == nil {
+				s.runAsync(func() { s.callbacks.SelectTag(id) })
+			}
 		}
-		title.Ellipsis("…")
+	}
+	for _, row := range rows {
+		if row.kind != rowFeed || row.id != modelSelection {
+			continue
+		}
+		if row.row.Clicked() {
+			s.runAsync(func() { s.callbacks.Select(aggregateFeedID) })
+		}
+	}
+}
+
+// sidebarAllPostsRow builds the all-posts row that switches back to the
+// aggregate view.
+func (s *Sidebar) sidebarAllPostsRow(c *ui.Context, snapshot app.Snapshot) sidebarRow {
+	item := ui.SidebarItem(c, selectionAll, appicon.File, "全部文章")
+	item.Children(func() {
 		if snapshot.Unread > 0 {
 			ui.Box(c).PaddingStart(8).Children(func() {
 				ui.Badge(c, unreadText(snapshot.Unread))
 			})
 		}
 	})
-	if row.Clicked() && !selected {
-		s.runAsync(func() { s.callbacks.SelectTag(aggregateFeedID) })
-	}
+	return sidebarRow{id: selectionAll, kind: rowAll, row: item}
 }
 
-// drawTag draws one tag row with its color dot, name and unread badge.
-func (s *Sidebar) drawTag(
+// sidebarTagRow builds one tag row with its color dot, name and unread
+// badge.
+func (s *Sidebar) sidebarTagRow(
 	c *ui.Context,
 	theme *ui.Theme,
 	snapshot app.Snapshot,
 	tag app.Tag,
-) {
-	selected := snapshot.CurrentTagID == tag.ID
-	row := ui.ButtonBase(c).
-		Key("tag-"+formatFeedID(tag.ID)).
-		Grow(1).
-		Height(feedRowHeight).
-		Padding(10, 8).
-		Radius(6)
-	row.Children(func() {
-		dot := theme.TextMuted
-		if color, ok := guitheme.TagSwatch(tag.Color); ok {
-			dot = color
-		}
-		ui.Box(c).Size(tagDotSize, tagDotSize).Radius(tagDotSize / 2).Background(dot)
-		title := ui.Text(c, tag.Name).Grow(1).PaddingStart(10)
-		if selected {
-			title = title.Bold()
-		}
-		title.Ellipsis("…")
+) sidebarRow {
+	id := tagPrefix + formatFeedID(tag.ID)
+	item := ui.SidebarItem(c, id, placeholderIcon, tag.Name)
+	item.Children(func() {
+		s.drawTagDot(c, theme, tag)
 		if unread, ok := snapshot.TagUnreads[tag.ID]; ok && unread > 0 {
 			ui.Box(c).PaddingStart(8).Children(func() {
 				ui.Badge(c, unreadText(unread))
 			})
 		}
 	})
-	if row.Clicked() && !selected {
-		s.runAsync(func() { s.callbacks.SelectTag(tag.ID) })
-	}
-	row.ContextMenu(func(menu *ui.Menu) {
+	item.ContextMenu(func(menu *ui.Menu) {
 		menu.Submenu("颜色", func(m *ui.Menu) {
 			for _, keyword := range app.TagPalette {
 				label := guitheme.TagColorLabels[keyword]
@@ -606,6 +652,7 @@ func (s *Sidebar) drawTag(
 			s.removeTag(tag.ID)
 		}
 	})
+	return sidebarRow{id: id, kind: rowTag, row: item}
 }
 
 // removeTag asks the application to confirm deleting the tag.
@@ -617,99 +664,23 @@ func (s *Sidebar) removeTag(tagID int64) {
 	s.runAsync(func() { callbacks.RemoveTag(window, tagID) })
 }
 
-// drawSelectionPill draws the rounded highlight behind the selected feed.
-// It slides from the previously selected row on a spring, so quick h/l runs
-// keep moving instead of jumping.
-func (s *Sidebar) drawSelectionPill(
-	c *ui.Context,
-	theme *ui.Theme,
-	snapshot app.Snapshot,
-	feeds []app.Feed,
-) {
-	index := slices.IndexFunc(feeds, func(feed app.Feed) bool {
-		return feed.ID == snapshot.CurrentFeedID
-	})
-	s.slidePill(c, theme, snapshot, index, "selection-pill", "选中订阅源")
-}
-
-// drawTagSelectionPill draws the highlight behind the selected tag row. The
-// all-posts row sits above the tags, so the pill slides across it the same
-// way it slides between tags.
-func (s *Sidebar) drawTagSelectionPill(
-	c *ui.Context,
-	theme *ui.Theme,
-	snapshot app.Snapshot,
-	tags []app.Tag,
-) {
-	if snapshot.CurrentTagID == 0 && snapshot.CurrentFeedID == 0 {
-		s.slidePill(c, theme, snapshot, 0, "tag-selection-pill", "选中标签")
-		return
-	}
-	index := slices.IndexFunc(tags, func(tag app.Tag) bool {
-		return tag.ID == snapshot.CurrentTagID
-	})
-	if index >= 0 {
-		index++ // the all-posts row precedes the tags
-	}
-	s.slidePill(c, theme, snapshot, index, "tag-selection-pill", "选中标签")
-}
-
-// slidePill draws the sliding highlight of one row, at the zero-based
-// position index in its column. An index below zero means nothing is
-// selected, and the pill is left out.
-func (s *Sidebar) slidePill(
-	c *ui.Context,
-	theme *ui.Theme,
-	snapshot app.Snapshot,
-	index int,
-	key, label string,
-) {
-	if index < 0 {
-		return
-	}
-	pill := ui.Box(c).
-		Key(key).
-		Absolute().
-		Left(0).
-		Right(0).
-		Height(feedRowHeight).
-		Radius(6).
-		Background(theme.Accent.Alpha(0.22)).
-		ZIndex(-1).
-		IgnoreInput(true).
-		Label(label)
-	target := float32(index) * (feedRowHeight + feedRowGap)
-	if snapshot.ReduceMotion {
-		pill.Top(pill.Jump("y", target))
-	} else {
-		pill.Top(pill.AnimateTo("y", target, selectionSlide))
-	}
-}
-
-func (s *Sidebar) drawFeed(
+// sidebarFeedRow builds one subscription row: its favicon or fallback
+// icon, title, error dot and unread badge, with the drag handle and drop
+// zones that reorder the list while no filter narrows it.
+func (s *Sidebar) sidebarFeedRow(
 	c *ui.Context,
 	theme *ui.Theme,
 	snapshot app.Snapshot,
 	feed app.Feed,
-) {
-	selected := snapshot.CurrentFeedID == feed.ID
-	row := ui.ButtonBase(c).
-		Key("feed-"+formatFeedID(feed.ID)).
-		Grow(1).
-		Height(feedRowHeight).
-		Padding(10, 8).
-		Radius(6)
+) sidebarRow {
+	id := feedPrefix + formatFeedID(feed.ID)
+	item := ui.SidebarItem(c, id, feedRowIcon(s.cachedIcon(feed)), feed.Title)
 	if reorderingFeeds(s.search) {
-		row = row.Drag(feed.ID)
+		item = item.Drag(feed.ID)
 	}
-	row.Children(func() {
+	item.Children(func() {
 		s.drawDropZones(c, theme, snapshot, feed)
-		s.drawFeedIcon(c, theme, feed)
-		title := ui.Text(c, feed.Title).Grow(1).PaddingStart(10)
-		if selected {
-			title = title.Bold()
-		}
-		title.Ellipsis("…")
+		s.drawFeedIconOverlay(c, theme, feed)
 		if feed.LastError != "" {
 			ui.Box(c).Size(8, 8).Radius(4).Background(theme.Danger).
 				Description(feed.LastError)
@@ -720,15 +691,7 @@ func (s *Sidebar) drawFeed(
 			})
 		}
 	})
-
-	if row.Clicked() {
-		target := feed.ID
-		if selected {
-			target = aggregateFeedID
-		}
-		s.runAsync(func() { s.callbacks.Select(target) })
-	}
-	row.ContextMenu(func(menu *ui.Menu) {
+	item.ContextMenu(func(menu *ui.Menu) {
 		if menu.Item("打开").Chosen() {
 			s.runAsync(func() { s.callbacks.Select(feed.ID) })
 		}
@@ -745,6 +708,7 @@ func (s *Sidebar) drawFeed(
 			s.removeFeed(feed.ID)
 		}
 	})
+	return sidebarRow{id: id, kind: rowFeed, row: item}
 }
 
 // reorderingFeeds reports whether the subscription list can be reordered:
@@ -774,12 +738,12 @@ func (s *Sidebar) drawDropZone(c *ui.Context, theme *ui.Theme, snapshot app.Snap
 		Absolute().
 		Left(0).
 		Right(0).
-		Height(feedRowHeight / 2).
+		Height(iconSlot).
 		Label(label)
 	if before {
 		zone = zone.Top(0)
 	} else {
-		zone = zone.Top(feedRowHeight / 2)
+		zone = zone.Top(iconSlot)
 	}
 	_, over := ui.DragOver[int64](zone)
 	zone.Children(func() {
@@ -819,17 +783,45 @@ func dropIndex(feeds []app.Feed, draggedID, targetID int64, before bool) (int, b
 	return index, true
 }
 
-func (s *Sidebar) drawFeedIcon(c *ui.Context, theme *ui.Theme, feed app.Feed) {
-	icon, ok := s.cachedIcon(feed)
-	switch {
-	case ok && !icon.missing:
-		ui.Image(c, icon.source).Size(16, 16)
-	case ok && icon.missing:
-		ui.Icon(c, appicon.RSS).Size(16, 16).TextColor(theme.TextMuted)
-	default:
-		ui.Icon(c, appicon.RSS).Size(16, 16).TextColor(theme.TextMuted)
-		s.loadIcon(feed.ID)
+// feedRowIcon picks the vector icon of a subscription row: the fallback RSS
+// glyph while the favicon is missing, loading or expired, an empty
+// placeholder once the favicon is decoded — the placeholder keeps the
+// framework label clear of the slot the favicon image draws over.
+func feedRowIcon(icon sidebarIcon, ok bool) *ui.SVG {
+	if ok && !icon.missing {
+		return placeholderIcon
 	}
+	return appicon.RSS
+}
+
+// drawFeedIconOverlay draws the decoded favicon over the row's icon slot,
+// which the framework can only fill with a vector icon. The empty
+// placeholder passed as the item's icon holds the slot open; this overlay
+// draws the image on top of it.
+func (s *Sidebar) drawFeedIconOverlay(c *ui.Context, theme *ui.Theme, feed app.Feed) {
+	icon, ok := s.cachedIcon(feed)
+	if !ok || icon.missing {
+		if !ok {
+			s.loadIcon(feed.ID)
+		}
+		return
+	}
+	ui.Box(c).Absolute().Left(theme.Space(2)).Top(0).Bottom(0).
+		Width(iconSlot).Center().Children(func() {
+		ui.Image(c, icon.source).Size(16, 16)
+	})
+}
+
+// drawTagDot draws a tag row's color dot over its icon slot.
+func (s *Sidebar) drawTagDot(c *ui.Context, theme *ui.Theme, tag app.Tag) {
+	dot, ok := guitheme.TagSwatch(tag.Color)
+	if !ok {
+		dot = theme.TextMuted
+	}
+	ui.Box(c).Absolute().Left(theme.Space(2)).Top(0).Bottom(0).
+		Width(iconSlot).Center().Children(func() {
+		ui.Box(c).Size(tagDotSize, tagDotSize).Radius(tagDotSize / 2).Background(dot)
+	})
 }
 
 func (s *Sidebar) loadIcon(feedID int64) {
