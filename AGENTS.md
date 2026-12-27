@@ -178,7 +178,9 @@ mygo.config.ts           MyGO CLI 配置（defineConfig 类型化；版本号取
 - 前端：`bun run typecheck`（TS 7 原生编译器，覆盖 `webview/src` 与 vite 配置）；
   `bun run test` 跑 vitest（纯函数用例：`links`/`enclosures`/`offsets`）；`bun run check`
   两者一起。
-- 没有 E2E、浏览器自动化或覆盖率阈值。提交前至少运行与改动相关的测试；跨层改动跑
+- E2E 冒烟是实验性的（`scripts/e2e-smoke.py`，构建见 `e2e_automation.go`，种子见
+  `e2e/seed`）：起带 automation 插件的构建，经其 socket 协议断言聚合视图与文章渲染；
+  仅 `workflow_dispatch` 手动触发（`.github/workflows/e2e.yml`），不进常规验证链。提交前至少运行与改动相关的测试；跨层改动跑
   三个 module 的 `go test`/`go vet`、`bun run check` 和 `bun run build`。
 
 ## CI 与发布
@@ -190,7 +192,9 @@ ubuntu runner 上依次 `mygo build -platform` 三平台：mygo 无 cgo，全平
 installer 由 apt 的 NSIS 制作，macOS bundle 经 `macos.signCommand`（`scripts/sign-macos.sh`）
 用 rcodesign 做 ad-hoc 签名并以 `ressu-macos.zip` 发布）→
 `release`（汇总产物、生成
-SHA256SUMS、发 GitHub Release；tag 含 `-` 标记预发布）。发版时修改 `package.json` 版本号并
+SHA256SUMS、发 GitHub Release；tag 含 `-` 标记预发布）。另有
+`.github/workflows/e2e.yml`：`workflow_dispatch` 手动触发的 automation 插件冒烟
+（实验性）。发版时修改 `package.json` 版本号并
 打对应 tag。没有自动更新；签名密钥走环境变量，不进仓库。
 
 ## 安全

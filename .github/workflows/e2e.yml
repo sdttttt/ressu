@@ -1,0 +1,64 @@
+name: e2e
+
+# Experimental smoke test of the automation-plugin build (e2e_automation.go,
+# scripts/e2e-smoke.py). Runs only by hand: it starts a GUI app under Xvfb,
+# which is slower and less stable than the unit gates of ci.yml and must not
+# sit in the push or tag flows.
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    # The headless Linux GUI stack (Xvfb, WebKitGTK) is unproven for this
+    # app: until manual runs prove it, failures mark this job instead of
+    # blocking anything.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jdx/mise-action@v5
+
+      - name: Restore Go caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-e2e-${{ runner.os }}-${{ hashFiles('go.sum', 'core/go.sum', 'mygoui/go.sum') }}
+          restore-keys: |
+            go-e2e-${{ runner.os }}-
+
+      - name: Replace lockfile registry URLs
+        shell: bash
+        run: |
+          sed 's#https://registry\.npmmirror\.com#https://registry.npmjs.org#g' \
+            bun.lock > bun.lock.tmp
+          mv bun.lock.tmp bun.lock
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the webview
+        run: bun run build:web
+
+      - name: Install the Linux GUI runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11 libwebkit2gtk-4.1-0 libayatana-appindicator3-1
+
+      - name: Build the e2e app
+        # `mygo build` cannot carry the e2e tag: its production builds add
+        # `mygo_noinspector`, which strips the automation plugin, so the
+        # binary is built directly, with the webview embedded by
+        # e2e_automation.go and mygo's production flag set by hand.
+        run: |
+          go build -tags e2e -ldflags "-X github.com/egoist/mygo.production=1" \
+            -o /tmp/ressu-e2e .
+
+      - name: Run the smoke scenario
+        env:
+          # Software rendering: the runner has no GPU for WebKit's compositor.
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+        run: xvfb-run -a dbus-run-session -- python3 scripts/e2e-smoke.py --app /tmp/ressu-e2e

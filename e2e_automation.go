@@ -1,0 +1,53 @@
+// e2e_automation.go ships the automation-plugin build used by the E2E smoke
+// test (scripts/e2e-smoke.py, workflow .github/workflows/e2e.yml). Build it
+// with:
+//
+//	go build -tags e2e -ldflags "-X github.com/egoist/mygo.production=1"
+//
+// The tag keeps the file out of normal and release builds; `mygo build`
+// cannot carry it because its production builds add `mygo_noinspector`,
+// which compiles the automation plugin down to a stub.
+package main
+
+import (
+	"embed"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/egoist/mygo"
+
+	// The automation plugin listens on the socket named by MYGO_AUTOMATION
+	// and serves the JSON protocol the smoke test drives the app with.
+	_ "github.com/egoist/mygo/plugins/automation"
+)
+
+// e2eFrontend mirrors what `mygo build` embeds: the built webview as the
+// mygo://localhost frontend, which a plain `go build` leaves unset.
+//
+//go:embed all:webview/dist
+var e2eFrontend embed.FS
+
+func init() {
+	files, err := fs.Sub(e2eFrontend, "webview/dist")
+	if err != nil {
+		panic("e2e: embed webview/dist: " + err.Error())
+	}
+	mygo.SetFrontend(files)
+
+	// The single-instance lock is keyed by the application name: rename the
+	// E2E instance so it never collides with a Ressu the user is running.
+	mygo.App.SetName("Ressu e2e")
+
+	// Keep the smoke test's data out of the user's profile: bbolt opens its
+	// database in the user data directory, and the window state persists
+	// there too. A prior run's directory is reused, so a feed seeded by
+	// e2e/seed survives across smoke runs.
+	dir := os.Getenv("RESSU_E2E_DATA")
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "ressu-e2e-data")
+	}
+	mygo.App.SetPath(mygo.PathUserData, dir)
+	mygo.App.SetPath(mygo.PathCache, filepath.Join(dir, "cache"))
+	mygo.App.SetPath(mygo.PathLogs, filepath.Join(dir, "logs"))
+}
