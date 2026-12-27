@@ -51,7 +51,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          bun scripts/generate-licenses.ts
+          python3 scripts/generate-licenses.py
           if ! git diff --exit-code -- mygoui/about/licenses.json; then
             echo "::error::mygoui/about/licenses.json is stale; run 'bun run generate:licenses' and commit the result" >&2
             exit 1
