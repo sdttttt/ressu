@@ -18,7 +18,7 @@ require (
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/itlightning/dateparse v0.2.1 // indirect
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
-	github.com/mmcdole/gofeed v1.5.0 // indirect
+	github.com/mmcdole/gofeed v1.7.0 // indirect
 	github.com/mmcdole/goxpp/v2 v2.0.0 // indirect
 	go.etcd.io/bbolt v1.5.1 // indirect
 	golang.org/x/image v0.48.0 // indirect
