@@ -184,8 +184,10 @@ mygo.config.ts           MyGO CLI 配置（defineConfig 类型化；版本号取
 
 `.github/workflows/ci.yml`：`test`（Ubuntu + Windows，setup-bun + `bun install`，跑
 Go 测试、`bun run check`、验证构建）→
-`release-version`（校验 tag 为 `vYY.M.N` 且与 `package.json` 版本一致）→ `package`（三平台各自
-setup-bun + `bun install` 后 `mygo build -platform`，前端由 `buildCommand` 自动构建）→
+`release-version`（校验 tag 为 `vYY.M.N` 且与 `package.json` 版本一致）→ `package`（单个
+ubuntu runner 上依次 `mygo build -platform` 三平台：mygo 无 cgo，全平台交叉编译；Windows
+installer 由 apt 的 NSIS 制作，macOS bundle 经 `macos.signCommand`（`scripts/sign-macos.sh`）
+用 rcodesign 做 ad-hoc 签名并以 `ressu-macos.zip` 发布）→
 `release`（汇总产物、生成
 SHA256SUMS、发 GitHub Release；tag 含 `-` 标记预发布）。发版时修改 `package.json` 版本号并
 打对应 tag。没有自动更新；签名密钥走环境变量，不进仓库。

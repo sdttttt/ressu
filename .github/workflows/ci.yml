@@ -86,18 +86,11 @@ jobs:
     needs:
       - test
       - release-version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows/amd64
-          - os: ubuntu-latest
-            platform: linux/amd64
-          - os: macos-latest
-            platform: darwin/universal
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
 
+    # mygo is pure Go (CGO_ENABLED=0), so all three platforms package on a
+    # single Linux runner: NSIS covers the Windows installer, rcodesign
+    # ad-hoc-signs the macOS bundle, and the DMG step is replaced by a zip.
     steps:
       - uses: actions/checkout@v7
 
@@ -109,7 +102,6 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-            ~/AppData/Local/go-build
           key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'core/go.sum', 'mygoui/go.sum') }}
           restore-keys: |
             go-${{ runner.os }}-
@@ -124,18 +116,48 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install Linux webview packages
-        if: runner.os == 'Linux'
+      - name: Install Linux webview packages and NSIS
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1
+          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 nsis
 
-      - name: Package
-        run: bun run build -- -platform ${{ matrix.platform }}
+      - name: Install rcodesign
+        run: |
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" \
+            -o /tmp/rcodesign.tar.gz
+          mkdir /tmp/rcodesign
+          tar -xzf /tmp/rcodesign.tar.gz -C /tmp/rcodesign
+          install -m 0755 /tmp/rcodesign/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign \
+            /usr/local/bin/rcodesign
+          rcodesign --version
+
+      - name: Package linux/amd64
+        run: bun run build -- -platform linux/amd64
+
+      - name: Package windows/amd64
+        run: bun run build -- -platform windows/amd64
+
+      - name: Package darwin/universal
+        shell: bash
+        run: |
+          bun run build -- -platform darwin/universal 2>&1 | tee /tmp/darwin-build.log
+          # mygo skips macOS signing with only a warning; an unsigned .app is
+          # rejected by Gatekeeper, so fail the build hard instead. Match only
+          # the signing notice: "Skipping the disk image" is the expected
+          # Linux-host DMG message and must not trip this check.
+          if grep -q "Not signing" /tmp/darwin-build.log; then
+            echo "::error::macOS bundle was not signed; macos.signCommand must run rcodesign" >&2
+            exit 1
+          fi
+
+      - name: Zip macOS app bundle
+        run: |
+          cd build/darwin-universal
+          zip -r -y ../ressu-macos.zip Ressu.app
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ressu-${{ runner.os }}
+          name: ressu-assets
           path: build/
           if-no-files-found: error
 
@@ -166,7 +188,7 @@ jobs:
         run: |
           mkdir release-assets
           find dist -type f \( \
-            -name '*.dmg' -o \
+            -name '*.zip' -o \
             -name '*-setup-*.exe' -o \
             -name '*.deb' -o \
             -name '*.tar.gz' \

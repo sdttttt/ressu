@@ -20,4 +20,12 @@ export default defineConfig({
   // script copies the artifacts back to build/darwin-arm64/, so the final
   // layout matches the default. Plain `mygo build` is unaffected on CI.
   out: "build",
+  // mygo skips bundle signing unless told otherwise and only warns "Not
+  // signing"; an unsigned .app is rejected by macOS Gatekeeper. rcodesign
+  // without a certificate produces an ad-hoc signature (equivalent to
+  // `codesign --sign -`), so darwin/universal can be packaged on any host,
+  // including the CI ubuntu runner.
+  macos: {
+    signCommand: "scripts/sign-macos.sh %1",
+  },
 });
