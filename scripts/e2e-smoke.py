@@ -13,7 +13,8 @@
 # An empty database takes the fallback path and passes on 1-3, which is the
 # path CI exercises (the CI runner has no feed to seed).
 #
-# Usage (repository root):
+# Usage (repository root, after `bun run build:web` — the app loads the
+# webview from webview/dist on disk):
 #   go build -tags e2e -ldflags "-X github.com/egoist/mygo.production=1" -o /tmp/ressu-e2e .
 #   python3 scripts/e2e-smoke.py --app /tmp/ressu-e2e [--dump]
 #

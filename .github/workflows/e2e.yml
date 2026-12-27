@@ -51,8 +51,9 @@ jobs:
       - name: Build the e2e app
         # `mygo build` cannot carry the e2e tag: its production builds add
         # `mygo_noinspector`, which strips the automation plugin, so the
-        # binary is built directly, with the webview embedded by
-        # e2e_automation.go and mygo's production flag set by hand.
+        # binary is built directly, with the webview loaded from disk by
+        # e2e_automation.go (webview/dist, built above) and mygo's
+        # production flag set by hand.
         run: |
           go build -tags e2e -ldflags "-X github.com/egoist/mygo.production=1" \
             -o /tmp/ressu-e2e .

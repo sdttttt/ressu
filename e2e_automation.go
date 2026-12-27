@@ -4,6 +4,10 @@
 //
 //	go build -tags e2e -ldflags "-X github.com/egoist/mygo.production=1"
 //
+// after the frontend is built (`bun run build:web`): the webview is loaded
+// from disk at startup, relative to the working directory (the repository
+// root), so the binary must start there.
+//
 // The tag keeps the file out of normal and release builds; `mygo build`
 // cannot carry it because its production builds add `mygo_noinspector`,
 // which compiles the automation plugin down to a stub.
@@ -16,8 +20,6 @@
 package main
 
 import (
-	"embed"
-	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -28,18 +30,16 @@ import (
 	_ "github.com/egoist/mygo/plugins/automation"
 )
 
-// e2eFrontend mirrors what `mygo build` embeds: the built webview as the
-// mygo://localhost frontend, which a plain `go build` leaves unset.
-//
-//go:embed all:webview/dist
-var e2eFrontend embed.FS
-
 func init() {
-	files, err := fs.Sub(e2eFrontend, "webview/dist")
-	if err != nil {
-		panic("e2e: embed webview/dist: " + err.Error())
-	}
-	mygo.SetFrontend(files)
+	// The frontend mirrors what `mygo build` embeds: the built webview as
+	// the mygo://localhost frontend, which a plain `go build` leaves unset.
+	// It is loaded from disk at startup instead of //go:embed'ed: the
+	// embed directive resolved against webview/dist, a build artifact
+	// absent from git, so even `go list -deps` failed on a clean checkout
+	// ("pattern all:webview/dist: no matching files found") and broke CI
+	// far from anything e2e-related. The smoke script starts the binary
+	// from the repository root, where `bun run build:web` has left dist.
+	mygo.SetFrontend(os.DirFS("webview/dist"))
 
 	// Test isolation only kicks in when MYGO_AUTOMATION is set — the same
 	// condition under which the automation plugin listens on its socket.
