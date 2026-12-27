@@ -32,7 +32,7 @@ func assertRowOnPill(t *testing.T, tester *ui.Tester, pillLabel, rowText string)
 	}
 }
 
-func TestSidebarTagsEmptyStateKeepsRowOnPill(t *testing.T) {
+func TestSidebarTagsEmptyStateShowsHintOnly(t *testing.T) {
 	model := app.NewStatusModel("")
 	model.SetFeeds(app.StatusFeedsSnapshot{
 		Feeds:  []app.Feed{{ID: 1, Title: "测试源", URL: "https://example.com/feed"}},
@@ -48,19 +48,20 @@ func TestSidebarTagsEmptyStateKeepsRowOnPill(t *testing.T) {
 	tester := ui.NewTester(sidebar.View, 280, 520)
 	tester.Frame()
 
-	// With no tag at all, the all-posts row still carries the selection
-	// pill, and the row keeps its fixed height: the highlight hugs it
-	// instead of towering over content pushed out of it.
-	assertRowOnPill(t, tester, "选中标签", "全部文章")
-
-	hint, ok := tester.Find("还没有标签")
-	if !ok {
+	// With no tag at all the pane collapses to the empty-state hint: the
+	// all-posts row and the selection pill stay out, since there is
+	// nothing to switch back to or highlight.
+	if _, ok := tester.Find("选中标签"); ok {
+		t.Error("the selection pill rendered in the tag-less empty state")
+	}
+	if tester.HasText("全部文章") {
+		t.Error("the all-posts row rendered in the tag-less empty state")
+	}
+	if !tester.HasText("还没有标签") {
 		t.Fatal("the empty-state hint is missing")
 	}
-	pill, _ := tester.Find("选中标签")
-	if hint.Y < pill.Y+pill.H {
-		t.Errorf("the empty-state hint overlaps the all-posts row: hint at %v, row bottom at %v",
-			hint.Y, pill.Y+pill.H)
+	if !tester.HasText("选中文章文字或点击上方的 + 创建一个标签。") {
+		t.Fatal("the empty-state guidance line is missing")
 	}
 }
 
@@ -112,8 +113,7 @@ func TestSidebarFeedPillSitsOnSelectedRow(t *testing.T) {
 	tester.Frame()
 
 	// The feeds tab has no all-posts row and its empty state draws no
-	// pill at all; the one selection it shows must sit on its row — the
-	// same contract the tag tab's empty state now holds.
+	// pill at all; the one selection it shows must sit on its row.
 	assertRowOnPill(t, tester, "选中订阅源", "测试源")
 }
 

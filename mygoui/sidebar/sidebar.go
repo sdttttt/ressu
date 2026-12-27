@@ -488,21 +488,26 @@ func (s *Sidebar) drawFeeds(c *ui.Context, theme *ui.Theme, snapshot app.Snapsho
 // order, each with its color dot, name and unread badge. Clicking a row
 // switches the reader to that tag's view; the selected row keeps its view
 // when clicked again, since unselecting a tag happens through its deletion
-// or the all-posts row.
+// or the all-posts row. With no tag at all the pane collapses to the
+// empty-state hint alone — no all-posts row and no selection pill, since
+// there is nothing to switch back to or highlight. A filter that merely
+// hides every tag keeps the all-posts row.
 func (s *Sidebar) drawTags(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot) {
 	tags := visibleSidebarTags(snapshot.Tags, s.search)
 
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Fill().Gap(feedRowGap).Children(func() {
-			s.drawTagSelectionPill(c, theme, snapshot, tags)
-			allSelected := snapshot.CurrentTagID == 0 && snapshot.CurrentFeedID == 0
-			s.drawAllPostsRow(c, theme, snapshot, allSelected)
-			switch {
-			case len(snapshot.Tags) == 0:
+			if len(snapshot.Tags) == 0 {
 				ui.Column(c).Grow(1).Center().Gap(4).Children(func() {
 					ui.Text(c, "还没有标签").TextColor(theme.TextMuted)
 					ui.Text(c, "选中文章文字或点击上方的 + 创建一个标签。").TextColor(theme.TextMuted)
 				})
+				return
+			}
+			s.drawTagSelectionPill(c, theme, snapshot, tags)
+			allSelected := snapshot.CurrentTagID == 0 && snapshot.CurrentFeedID == 0
+			s.drawAllPostsRow(c, theme, snapshot, allSelected)
+			switch {
 			case len(tags) == 0:
 				ui.Column(c).Grow(1).Center().Children(func() {
 					ui.Text(c, "没有匹配的标签").TextColor(theme.TextMuted)
