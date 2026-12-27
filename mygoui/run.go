@@ -271,21 +271,12 @@ func openWindow(
 	help.Attach(win)
 	sidebar.Attach(win)
 	postHeader.Attach(win)
-	sidebar.SetInvalidate(func() {
-		if !win.IsDestroyed() {
-			win.Invalidate()
-		}
-	})
 	postList.Attach(win)
-	postList.SetInvalidate(func() {
-		if !win.IsDestroyed() {
-			win.Invalidate()
-		}
-	})
-	statusModel.SetChanged(func() {
-		sidebar.SyncLayout()
-		postList.SyncLayout()
-	})
+	// The model's change callback funnels through the view's state bridge:
+	// StatusChanged posts the snapshot onto the UI thread (see bridge.go),
+	// where it lands in the store the views read. The 1.0 views run once,
+	// so Invalidate here would repaint without re-running anything.
+	statusModel.SetChanged(view.StatusChanged)
 
 	var once sync.Once
 	show := func() {
