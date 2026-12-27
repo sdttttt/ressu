@@ -1,23 +1,27 @@
 package mygoui
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // newTestLifecycle builds a lifecycle with counting stand-ins for the
 // platform hooks so tests can drive the state machine without a window.
-func newTestLifecycle() (*pageLifecycle, *int, *int) {
-	var suspends, resumes int
+// The counters are atomics: the suspend and resume callbacks run on the
+// timer goroutine while assertions read them from the test goroutine.
+func newTestLifecycle() (*pageLifecycle, *atomic.Int64, *atomic.Int64) {
+	suspends := &atomic.Int64{}
+	resumes := &atomic.Int64{}
 	l := &pageLifecycle{
 		delay:   time.Millisecond,
-		suspend: func() { suspends++ },
-		resume:  func() { resumes++ },
+		suspend: func() { suspends.Add(1) },
+		resume:  func() { resumes.Add(1) },
 		runOnMain: func(fn func()) {
 			fn()
 		},
 	}
-	return l, &suspends, &resumes
+	return l, suspends, resumes
 }
 
 func TestLifecycleSuspendsAfterMinimizeDelay(t *testing.T) {
@@ -26,11 +30,11 @@ func TestLifecycleSuspendsAfterMinimizeDelay(t *testing.T) {
 	l.minimized()
 	time.Sleep(10 * time.Millisecond) // let the timer fire
 
-	if *suspends != 1 {
-		t.Errorf("suspends = %d, want 1", *suspends)
+	if suspends.Load() != 1 {
+		t.Errorf("suspends = %d, want 1", suspends.Load())
 	}
-	if *resumes != 0 {
-		t.Errorf("resumes = %d", *resumes)
+	if resumes.Load() != 0 {
+		t.Errorf("resumes = %d", resumes.Load())
 	}
 }
 
@@ -41,8 +45,8 @@ func TestLifecycleRestoreCancelsPendingSuspend(t *testing.T) {
 	l.restored()
 	time.Sleep(10 * time.Millisecond)
 
-	if *suspends != 0 {
-		t.Errorf("suspends after restore = %d", *suspends)
+	if suspends.Load() != 0 {
+		t.Errorf("suspends after restore = %d", suspends.Load())
 	}
 }
 
@@ -53,11 +57,11 @@ func TestLifecycleRestoreRecreatesSuspendedPage(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	l.restored()
 
-	if *suspends != 1 {
-		t.Errorf("suspends = %d, want 1", *suspends)
+	if suspends.Load() != 1 {
+		t.Errorf("suspends = %d, want 1", suspends.Load())
 	}
-	if *resumes != 1 {
-		t.Errorf("resumes = %d, want 1", *resumes)
+	if resumes.Load() != 1 {
+		t.Errorf("resumes = %d, want 1", resumes.Load())
 	}
 }
 
@@ -66,8 +70,8 @@ func TestLifecycleRestoreWithoutSuspendIsNoop(t *testing.T) {
 
 	l.restored()
 
-	if *suspends != 0 || *resumes != 0 {
-		t.Errorf("suspends = %d, resumes = %d", *suspends, *resumes)
+	if suspends.Load() != 0 || resumes.Load() != 0 {
+		t.Errorf("suspends = %d, resumes = %d", suspends.Load(), resumes.Load())
 	}
 }
 
@@ -78,7 +82,7 @@ func TestLifecycleRepeatedMinimizeWhilePending(t *testing.T) {
 	l.minimized()
 	time.Sleep(10 * time.Millisecond)
 
-	if *suspends != 1 {
-		t.Errorf("suspends = %d, want 1", *suspends)
+	if suspends.Load() != 1 {
+		t.Errorf("suspends = %d, want 1", suspends.Load())
 	}
 }
