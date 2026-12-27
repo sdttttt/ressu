@@ -525,7 +525,7 @@ func (s *Sidebar) drawFeeds(c *ui.Context, theme *ui.Theme, snapshot app.Snapsho
 		for _, feed := range feeds {
 			rows = append(rows, s.sidebarFeedRow(c, theme, snapshot, feed))
 		}
-	}).Grow(1)
+	}).Background(theme.Background).Grow(1) // framework sidebar paints t.Surface; match the window background
 	s.applySidebarInput(modelSelection, selection, rows, sidebar)
 }
 
@@ -555,7 +555,7 @@ func (s *Sidebar) drawTags(c *ui.Context, theme *ui.Theme, snapshot app.Snapshot
 		for _, tag := range tags {
 			rows = append(rows, s.sidebarTagRow(c, theme, snapshot, tag))
 		}
-	}).Grow(1)
+	}).Background(theme.Background).Grow(1) // framework sidebar paints t.Surface; match the window background
 	if len(tags) == 0 {
 		ui.Text(c, "没有匹配的标签").TextColor(theme.TextMuted)
 	}
