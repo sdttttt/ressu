@@ -48,3 +48,62 @@ func TestNewResolvesFontFamily(t *testing.T) {
 		t.Errorf("mono font = %q, want %q", got, want)
 	}
 }
+
+func TestNewFollowsDesktopPreferences(t *testing.T) {
+	// The desktop offers its own accent color, asks for high contrast and
+	// scales text up; the theme must take the accessibility settings but
+	// keep the reader's brand accent.
+	prefs := ui.Preferences{
+		Accent:       ui.Color{R: 219, G: 39, B: 119, A: 255},
+		HighContrast: true,
+		TextScale:    1.5,
+	}
+	var native *ui.Theme
+	view := func(c *ui.Context) {
+		native = theme.New(c, theme.Appearance{Theme: app.ThemeDark, FontSize: app.FontSizeSmall})
+	}
+
+	tester := ui.NewTester(view, 100, 100)
+	tester.SetPreferences(prefs)
+	tester.SetDark(true)
+	tester.Frame()
+
+	base := ui.DarkTheme()
+	if native.Accent != base.Accent {
+		t.Errorf("accent followed the desktop: %v, want the brand %v", native.Accent, base.Accent)
+	}
+	if want := base.FontSize * theme.FontScale(app.FontSizeSmall) * prefs.TextScale; native.FontSize != want {
+		t.Errorf("font size = %v, want %v (preference scale times system scaling)", native.FontSize, want)
+	}
+	if native.Border != base.Border.Mix(base.Text, 0.45) {
+		t.Errorf("high contrast not applied to borders: %v", native.Border)
+	}
+	if native.Focus.A != 255 {
+		t.Errorf("focus ring translucent under high contrast: %v", native.Focus)
+	}
+}
+
+func TestNewKeepsSepiaFixed(t *testing.T) {
+	// Sepia keeps its warm palette whatever the desktop asks for.
+	prefs := ui.Preferences{
+		Accent:       ui.Color{R: 219, G: 39, B: 119, A: 255},
+		HighContrast: true,
+		TextScale:    1.5,
+	}
+	var native *ui.Theme
+	view := func(c *ui.Context) {
+		native = theme.New(c, theme.Appearance{Theme: app.ThemeSepia, FontSize: app.FontSizeSmall})
+	}
+
+	tester := ui.NewTester(view, 100, 100)
+	tester.SetPreferences(prefs)
+	tester.SetDark(true)
+	tester.Frame()
+
+	if native.Accent != ui.Oklch(0.53, 0.09, 65) {
+		t.Errorf("sepia accent changed: %v", native.Accent)
+	}
+	if native.FontSize != ui.DarkTheme().FontSize*theme.FontScale(app.FontSizeSmall) {
+		t.Errorf("sepia font size picked up the system scaling: %v", native.FontSize)
+	}
+}

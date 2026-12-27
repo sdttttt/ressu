@@ -37,7 +37,25 @@ func New(c *ui.Context, appearance Appearance) *ui.Theme {
 	nativeTheme.FontSize *= FontScale(appearance.FontSize)
 	nativeTheme.Font = app.ResolveFontFamily(appearance.FontFamily)
 	if appearance.Theme == app.ThemeSepia {
+		// Sepia is the reader's fixed warm palette: it keeps its own
+		// accent and metrics instead of the desktop's preferences.
 		ApplySepia(&nativeTheme)
+	} else {
+		// Follow the desktop's accessibility preferences the way the
+		// default theme does: shades, stronger borders and secondary
+		// text under high contrast, and the system text scaling on top
+		// of the font-size preference. WithPreferences also applies the
+		// desktop accent color, which would replace the reader's brand
+		// blue, so WithAccent pins the base theme's accent back on. That
+		// recomputes the accent shades for this appearance (a near match
+		// of the base theme's) and resets the focus ring to translucent,
+		// so the high-contrast opaque ring needs reapplying after it.
+		prefs := c.Preferences()
+		followed := nativeTheme.WithPreferences(prefs).WithAccent(base.Accent)
+		nativeTheme = *followed
+		if prefs.HighContrast {
+			nativeTheme.Focus.A = 255
+		}
 	}
 	return &nativeTheme
 }

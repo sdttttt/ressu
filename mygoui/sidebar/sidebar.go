@@ -388,7 +388,9 @@ func (s *Sidebar) DrawOverlay(c *ui.Context) {
 		pose = ui.Pose{XPercent: -104, Fade: 1}
 	}
 	anim := ui.Snappy
-	if snapshot.ReduceMotion {
+	// Either the user's reduce-motion preference or the desktop's asks
+	// for the pose to land at once.
+	if snapshot.ReduceMotion || c.Preferences().ReduceMotion {
 		anim = poseSnap
 	}
 	panel.AnimatePose(pose, anim)
