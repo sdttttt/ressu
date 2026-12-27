@@ -137,7 +137,7 @@ func (a *AppView) View() {
 
 		ui.Themed(a.postList.Theme()).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.SplitPercent(a.listPct, func() {
-				a.postList.View()
+				a.postList.View(a.state)
 			}, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 					if a.postHeader != nil {

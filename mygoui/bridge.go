@@ -13,7 +13,7 @@ import "github.com/egoist/mygo/ui"
 // is destroyed (the platform guard clears the native window first), so the
 // hub may keep calling StatusChanged after close without a liveness check.
 //
-// How later batches consume the bridge (S2b status bar, S2c sidebar, S2d
+// How later batches consume the bridge (S2b status bar and sidebar, S2c
 // post list, ...): take *ui.Store[app.Snapshot] as a View parameter (AppView
 // passes a.state), derive one Select per displayed value, and hand the memo
 // to the property. Textf and friends accept memos directly; style attributes

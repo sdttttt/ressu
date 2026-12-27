@@ -17,6 +17,16 @@ import (
 	"github.com/sdttttt/ressu/core/app"
 )
 
+// snapshotStore wires the model into a snapshot store the way the app's
+// bridge (mygoui/bridge.go) does, so every model change lands in the store
+// on its way to the list's watches, and the next Frame re-derives what the
+// list shows.
+func snapshotStore(model *app.Model) *ui.Store[app.Snapshot] {
+	state := ui.NewStore(model.Snapshot())
+	model.SetChanged(func() { state.Set(model.Snapshot()) })
+	return state
+}
+
 func TestPostListShowsArticles(t *testing.T) {
 	model := app.NewStatusModel("")
 	model.SetAppearance(app.ThemeSystem, app.FontSizeSmall, "")
@@ -51,8 +61,12 @@ func TestPostListShowsArticles(t *testing.T) {
 			selected <- post
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 520)
+	// The list reads the tester's clock for the relative times, so it starts
+	// at the published time: a system-clock published-at would sit some
+	// fifty-odd years away from the frame steps that follow it.
+	tester := ui.NewTesterWith(func() { postList.View(state) }, 360, 520, ui.TesterOptions{Now: now})
 	tester.Frame()
 	select {
 	case <-loaded:
@@ -122,8 +136,9 @@ func TestPostListShowsFeedNameOnlyInAggregateView(t *testing.T) {
 			}, nil
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 520)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
 	tester.Frame()
 	select {
 	case <-loaded:
@@ -184,8 +199,9 @@ func TestPostListNavigationShortcuts(t *testing.T) {
 			return app.PostSummary{}, nil
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 520)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
 	tester.Frame()
 	select {
 	case <-loaded:
@@ -253,8 +269,9 @@ func TestPostListLoadsSelectedFeedAndNextPage(t *testing.T) {
 			return app.PostPage{Posts: []app.PostSummary{post}, Total: 2, Unread: 2}, nil
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 520)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
 	tester.Frame()
 	var first app.PostQuery
 	select {
@@ -315,8 +332,9 @@ func TestPostListLoadMoreCountsOnlyUnreadPosts(t *testing.T) {
 			return page, nil
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 1600)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 1600)
 	tester.Frame()
 	select {
 	case <-queries:
@@ -372,11 +390,12 @@ func TestPostListAutoLoadsNextPageNearBottom(t *testing.T) {
 			return page, nil
 		},
 	})
+	state := snapshotStore(model)
 
 	// A short viewport guarantees the content overflows on every platform;
 	// otherwise short rows fit whole pages in and scrolling cannot reach the
 	// bottom to trigger the auto load.
-	tester := ui.NewTester(postList.View, 360, 200)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 200)
 	tester.Frame()
 	select {
 	case first := <-queries:
@@ -395,7 +414,7 @@ func TestPostListAutoLoadsNextPageNearBottom(t *testing.T) {
 	default:
 	}
 
-	postList.scroll.Y = postList.scroll.MaxY
+	postList.scroll.ScrollTo(postList.scroll.X(), postList.scroll.MaxY())
 	tester.Frame()
 	select {
 	case second := <-queries:
@@ -409,7 +428,7 @@ func TestPostListAutoLoadsNextPageNearBottom(t *testing.T) {
 		"the auto-loaded page to render")
 
 	// Everything is loaded now: staying at the bottom must not query again.
-	postList.scroll.Y = postList.scroll.MaxY
+	postList.scroll.ScrollTo(postList.scroll.X(), postList.scroll.MaxY())
 	tester.Frame()
 	select {
 	case extra := <-queries:
@@ -428,8 +447,9 @@ func TestPostListFilterIconButtons(t *testing.T) {
 			return app.PostPage{}, nil
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 520)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
 	tester.Frame()
 	var initial app.PostQuery
 	select {
@@ -494,8 +514,9 @@ func TestPostListSearchScopeToggle(t *testing.T) {
 			return app.PostPage{}, nil
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 520)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
 	tester.Frame()
 	select {
 	case initial := <-queries:
@@ -545,10 +566,11 @@ func TestPostListScalesLayoutWithFontSize(t *testing.T) {
 			return app.PostPage{}, nil
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 520)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
 	tester.Frame()
-	button, ok := tester.Access("搜索文章")
+	button, ok := tester.AccessByRole(ui.RoleButton, "搜索文章")
 	if !ok {
 		t.Fatal("search button is missing")
 	}
@@ -605,20 +627,21 @@ func TestPostListReloadKeepsTopVisiblePost(t *testing.T) {
 			return app.PostPage{Posts: posts, Total: total, Unread: total}, nil
 		},
 	})
+	state := snapshotStore(model)
 
 	// A short viewport keeps the list overflowing on every platform, so
 	// paging and scroll restoration do not depend on font metrics.
-	tester := ui.NewTester(postList.View, 360, 200)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 200)
 	tester.Frame()
 	select {
 	case <-queries:
 	case <-time.After(time.Second):
 		t.Fatal("article list did not load")
 	}
-	waitForCondition(t, tester, func() bool { return len(postList.posts) == 20 }, "initial page")
+	waitForCondition(t, tester, func() bool { return len(postList.posts.Get()) == 20 }, "initial page")
 	tester.Frame()
 
-	postList.scroll.Y = 0
+	postList.scroll.ScrollTo(postList.scroll.X(), 0)
 	tester.Frame()
 	anchor := postRowKey(app.PostSummary{FeedID: 7, GUID: "guid-1"})
 	if postList.anchorKey != anchor {
@@ -633,7 +656,7 @@ func TestPostListReloadKeepsTopVisiblePost(t *testing.T) {
 		t.Errorf("reload query = %+v, want offset 0 limit %d", reload, pageSize)
 	}
 	waitForCondition(t, tester, func() bool {
-		return len(postList.posts) == 20 && postList.posts[10].GUID == "guid-1"
+		return len(postList.posts.Get()) == 20 && postList.posts.Get()[10].GUID == "guid-1"
 	}, "reloaded first page")
 	// The reload arms the restore with the anchor; whether the viewport then
 	// scrolls depends on row metrics, which TestPostListReloadRestoresDeepScroll
@@ -662,35 +685,37 @@ func TestPostListReloadRestoresDeepScroll(t *testing.T) {
 			return app.PostPage{Posts: posts, Total: total, Unread: total}, nil
 		},
 	})
+	state := snapshotStore(model)
 
 	// A short viewport keeps the list overflowing on every platform, so
 	// paging and scroll restoration do not depend on font metrics.
-	tester := ui.NewTester(postList.View, 360, 200)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 200)
 	tester.Frame()
 	select {
 	case <-queries:
 	case <-time.After(time.Second):
 		t.Fatal("article list did not load")
 	}
-	waitForCondition(t, tester, func() bool { return len(postList.posts) == 20 }, "initial page")
+	waitForCondition(t, tester, func() bool { return len(postList.posts.Get()) == 20 }, "initial page")
 	tester.Frame()
 
 	// Page in the rest by scrolling to the bottom; autoLoadMore chains across
-	// frames, so keep framing until every post is loaded.
-	postList.scroll.Y = postList.scroll.MaxY
-	for len(postList.posts) < 60 {
-		loaded := len(postList.posts)
+	// frames, so keep framing — and keep the viewport pinned to the bottom
+	// the way a reader holds it — until every post is loaded.
+	for len(postList.posts.Get()) < 60 {
+		loaded := len(postList.posts.Get())
+		postList.scroll.ScrollTo(postList.scroll.X(), postList.scroll.MaxY())
 		more := frameUntilQuery(t, tester, queries, "the next page")
 		if more.Offset != loaded {
 			t.Errorf("next page query offset = %d, want %d", more.Offset, loaded)
 		}
-		waitForCondition(t, tester, func() bool { return len(postList.posts) > loaded }, "next page apply")
+		waitForCondition(t, tester, func() bool { return len(postList.posts.Get()) > loaded }, "next page apply")
 	}
 	tester.Frame()
 
-	postList.scroll.Y = postList.scroll.MaxY
+	postList.scroll.ScrollTo(postList.scroll.X(), postList.scroll.MaxY())
 	tester.Frame()
-	savedY := postList.scroll.Y
+	savedY := postList.scroll.Y()
 	if savedY <= 0 {
 		t.Fatalf("scroll.Y = %v, want a deep scroll position", savedY)
 	}
@@ -704,11 +729,11 @@ func TestPostListReloadRestoresDeepScroll(t *testing.T) {
 	if reload.Offset != 0 || reload.Limit <= pageSize {
 		t.Errorf("reload query = %+v, want offset 0 and a limit covering the deep scroll", reload)
 	}
-	waitForCondition(t, tester, func() bool { return len(postList.posts) == reload.Limit }, "reloaded posts")
-	// ScrollNearest may nudge the viewport by less than a row to fully reveal
+	waitForCondition(t, tester, func() bool { return len(postList.posts.Get()) == reload.Limit }, "reloaded posts")
+	// ScrollIntoView may nudge the viewport by less than a row to fully reveal
 	// the anchor; what matters is the position stayed at the deep bottom.
 	waitForCondition(t, tester, func() bool {
-		return postList.scroll.Y >= postList.scroll.MaxY-72
+		return postList.scroll.Y() >= postList.scroll.MaxY()-72
 	}, "restored scroll offset")
 }
 
@@ -825,8 +850,9 @@ func TestPostListLoadsArticleThumbnails(t *testing.T) {
 			return picture.Bytes(), nil
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(postList.View, 360, 520)
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
 	tester.Frame()
 	select {
 	case <-loaded:

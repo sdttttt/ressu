@@ -4,9 +4,11 @@ package postlist
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -25,7 +27,6 @@ const (
 	textSize       = 13
 	searchDelay    = 300 * time.Millisecond
 	pageSize       = 20
-	timeRefresh    = 30 * time.Second
 	reloadDebounce = 300 * time.Millisecond
 	// minThumbSide skips thumbnails on cards too short to show them.
 	minThumbSide = 24
@@ -57,53 +58,98 @@ type postThumb struct {
 	missing bool
 }
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+// postRowHandle is what the per-frame geometry pass knows about one row:
+// its element, for the scroll reveal and the reload anchor, and the
+// thumbnail square's edge, sized from the laid-out row height.
+type postRowHandle struct {
+	el   ui.Element
+	side *ui.Signal[float32]
+}
+
+// feedTagSel is the selection slice of the snapshot the query mirrors: the
+// feed and tag views the list loads.
+type feedTagSel struct {
+	feed int64
+	tag  int64
+}
+
 // List renders articles with the WebView list's visual contract.
 //
-// All state below is owned by the main UI thread: View, shortcuts, and draw
-// callbacks run there, and asynchronous completions arrive through submit,
-// which marshals them onto the main thread. mu guards only the wiring fields
-// set once at startup, which events from service goroutines may read before
-// Attach runs.
+// The reactive state splits by thread: the signals the views and bindings
+// read (the query, the loaded posts, the loading flag, the search draft and
+// the thumbnail version) live on the UI thread, whose writes belong in
+// handlers, watch applies and the functions Context.Post lands. mu guards
+// only the wiring fields set once at startup, which Attach and the splitter
+// callbacks touch alongside the UI thread. Handlers and goroutines read the
+// model (app.Model.Snapshot is lock-guarded); views take the snapshot store
+// as a parameter (bridge.go) and never read model.Snapshot() per frame.
+//
+// The 0.11 version protocol is gone. PostsVersion and PostVersion were the
+// frame-start bookkeeping that decided full reloads and patched rows
+// (syncState diffing loadedVersion and appliedPostVersion every frame); the
+// watches below consume the same snapshot fields as plain reactive inputs —
+// a debounced reload trigger and a single-post patch — with no stored
+// counters and no per-frame diffing. What remains in the snapshot is the
+// model's change marker, which the core (untouched by this migration)
+// still publishes; there is no other channel carrying post-data changes.
 type List struct {
-	mu         sync.Mutex
-	model      *app.Model
-	callbacks  Callbacks
-	invalidate func()
-	window     *mygo.Window
-	pending    []func()
+	mu        sync.Mutex
+	model     *app.Model
+	callbacks Callbacks
+	window    *mygo.Window
+	ctx       atomic.Pointer[ui.Context]
 
 	panePercent   float32
 	paneSaveTimer *time.Timer
 
-	posts         []app.PostSummary
-	total         int
-	loading       bool
-	loadedVersion uint64
-	loadedFeed    int64
-	loadedTag     int64
-	loadedQuery   app.PostQuery
-	loadVersion   int
-	forceReload   bool
+	// The query is the user's intent (view, filters, sort, search); the
+	// posts, total and loading signals are the loaded answer. The feed/tag
+	// and sort slices of the query mirror the model's selection through
+	// watches; the rest the user's controls write.
+	query   *ui.Signal[app.PostQuery]
+	posts   *ui.Signal[[]app.PostSummary]
+	total   *ui.Signal[int]
+	loading *ui.Signal[bool]
 
-	thumbs       map[string]postThumb
-	loadingThumb map[string]bool
+	// Load bookkeeping, UI thread only. loadGeneration drops completions a
+	// newer load superseded; loadedKey is the intent the loaded posts
+	// answer, so unchanged queries wake nothing; reloadQueued defers a
+	// query change that landed mid-load. revisionArmed and
+	// seenPostsRevision only tell the reload watch's first sight (a list
+	// remount must not reload) from a genuine data change.
+	loadGeneration    int
+	loadedKey         app.PostQuery
+	forceReload       bool
+	reloadQueued      bool
+	reloadArmed       bool
+	reloadCancel      func()
+	seenPostsRevision uint64
 
-	appliedPostVersion uint64
-	query              app.PostQuery
-	search             *ui.Signal[string]
-	searchOpen         bool
-	searchTimer        *time.Timer
-	searchScope        *ui.Signal[int]
-	reloadTimer        *time.Timer
-	pendingScroll      string
-	scroll             *ui.ScrollState
+	// The search draft, panel and scope; the debounced draft lands through
+	// Context.After (searchCancel).
+	search       *ui.Signal[string]
+	searchOpen   *ui.Signal[bool]
+	searchScope  *ui.Signal[int]
+	searchCancel func()
 
+	// Scroll and restore state, UI thread only. pendingScroll reveals a
+	// row the next frame laid out; anchorKey is the topmost visible row
+	// the frame pass keeps for data-change reloads.
+	pendingScroll     string
 	anchorKey         string
 	preserveScroll    bool
 	pendingRestoreKey string
 	pendingRestoreY   float32
 	reloadLimit       int
+	scroll            *ui.ScrollState
+	viewport          ui.Element
+	rows              map[string]*postRowHandle
+
+	// Thumbnail cache; thumbVersion wakes the row conditions a landing
+	// concerns.
+	thumbs       map[string]postThumb
+	loadingThumb map[string]bool
+	thumbVersion *ui.Signal[int]
 }
 
 // New creates the native article list.
@@ -121,10 +167,16 @@ func New(model *app.Model, callbacks Callbacks) *List {
 		model:        model,
 		callbacks:    callbacks,
 		panePercent:  snapshot.ListPercent,
-		query:        query,
+		query:        ui.NewSignal(query),
+		posts:        ui.NewSignalFunc([]app.PostSummary(nil), postsSummariesEqual),
+		total:        ui.NewSignal(0),
+		loading:      ui.NewSignal(false),
 		search:       ui.NewSignal(""),
+		searchOpen:   ui.NewSignal(false),
 		searchScope:  ui.NewSignal(0),
 		scroll:       ui.NewScrollState(),
+		thumbVersion: ui.NewSignal(0),
+		rows:         make(map[string]*postRowHandle),
 		thumbs:       make(map[string]postThumb),
 		loadingThumb: make(map[string]bool),
 	}
@@ -137,319 +189,479 @@ func (l *List) Attach(window *mygo.Window) {
 	l.window = window
 }
 
-// SetInvalidate installs the callback used after asynchronous updates.
-func (l *List) SetInvalidate(invalidate func()) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.invalidate = invalidate
-}
-
 // Theme returns the theme used by the article list and splitter.
 func (l *List) Theme() *ui.Theme {
 	snapshot := l.model.Snapshot()
 	return guitheme.PostTheme(snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
 }
 
-// SyncLayout copies the mirrored list layout into its splitter.
+// SyncLayout copies the mirrored list layout into its splitter. The percent
+// field is the bridge's mirror — bindSplitter compares against it so a
+// model-driven change cannot loop back as a preference save — and the
+// docked pane itself reads the listPct signal, so nothing else needs
+// invalidating here.
 func (l *List) SyncLayout() {
 	snapshot := l.model.Snapshot()
-	l.submit(func() {
-		l.panePercent = snapshot.ListPercent
-		l.redraw()
-	})
+	l.mu.Lock()
+	l.panePercent = snapshot.ListPercent
+	l.mu.Unlock()
 }
 
 func (l *List) SplitPercent() *float32 {
 	return &l.panePercent
 }
 
-// SavePanePercent stores the splitter position once the drag settles.
+// SavePanePercent stores the splitter position once the drag settles. The
+// docked pane follows the splitter signal itself, so a settled drag needs
+// no invalidation — the 0.11 code asked for one here.
 func (l *List) SavePanePercent() {
+	l.mu.Lock()
 	percent := l.panePercent
 	if l.paneSaveTimer != nil {
 		l.paneSaveTimer.Stop()
 	}
 	callbacks := l.callbacks
 	l.paneSaveTimer = time.AfterFunc(paneSaveDelay, func() {
-		l.submit(func() {
-			l.paneSaveTimer = nil
-			callbacks.SetPanePercent(percent)
-		})
+		l.mu.Lock()
+		l.paneSaveTimer = nil
+		l.mu.Unlock()
+		callbacks.SetPanePercent(percent)
 	})
-	l.redraw()
+	l.mu.Unlock()
 }
 
-// View builds the article list content.
-func (l *List) View() {
-	l.flushPending()
-	snapshot := l.model.Snapshot()
-	theme := guitheme.PostTheme(snapshot.Theme, snapshot.FontSize, snapshot.UIFontFamily)
-	l.syncState(snapshot)
+// View binds the article list to the snapshot store. The watches mirror the
+// model's selection and sort into the query, turn post-data changes into a
+// debounced reload and single-post patches, and keep the viewport's bottom
+// fed; the loads they trigger land through Context.Post. Every displayed
+// value derives from a Select or from the list's own signals.
+func (l *List) View(st *ui.Store[app.Snapshot]) {
+	c := ui.Current()
+	l.ctx.Store(c)
+	appearance := st.Select(func(snap *app.Snapshot) guitheme.Appearance {
+		return guitheme.Appearance{Theme: snap.Theme, FontSize: snap.FontSize, FontFamily: snap.UIFontFamily}
+	})
+	theme := func() *ui.Theme {
+		a := appearance.Get()
+		return guitheme.PostTheme(a.Theme, a.FontSize, a.FontFamily)
+	}
+	selection := st.Select(func(snap *app.Snapshot) app.PostSelection { return snap.CurrentPost })
+
+	// The query's view and sort slices mirror the model's selection, the
+	// way the sidebar mirrors its selection into the framework's signal:
+	// the == compare keeps a model echo of an already-applied change from
+	// waking the load watch below.
+	feedTag := st.Select(func(snap *app.Snapshot) feedTagSel {
+		return feedTagSel{feed: snap.CurrentFeedID, tag: snap.CurrentTagID}
+	})
+	ui.Watch(feedTag.Get, func(v, _ feedTagSel) {
+		l.query.Update(func(q app.PostQuery) app.PostQuery {
+			q.FeedID, q.TagID = v.feed, v.tag
+			return q
+		})
+	})
+	sortBy := st.Select(func(snap *app.Snapshot) string { return snap.PostSort })
+	ui.Watch(sortBy.Get, func(v, _ string) {
+		if v == "" {
+			return
+		}
+		l.query.Update(func(q app.PostQuery) app.PostQuery {
+			q.SortBy = app.SortField(v)
+			return q
+		})
+	})
+
+	// A posts-data change (a finished refresh) reloads with the scroll
+	// anchored, debounced so one burst of per-feed completions loads once.
+	// The first sight only arms the baseline: a list remounting onto a
+	// snapshot its rows already answer must not reload.
+	postsRevision := st.Select(func(snap *app.Snapshot) uint64 { return snap.PostsVersion })
+	ui.Watch(postsRevision.Get, func(v, _ uint64) {
+		if !l.reloadArmed || v == l.seenPostsRevision {
+			l.reloadArmed = true
+			l.seenPostsRevision = v
+			return
+		}
+		l.seenPostsRevision = v
+		l.scheduleReload()
+	})
+
+	// One article's read/starred flip patches the loaded rows in place,
+	// keeping the load-more counter honest under the unread/starred
+	// filters without refetching. The version is the change marker; the
+	// post itself reads untracked in the apply.
+	postVersion := st.Select(func(snap *app.Snapshot) uint64 { return snap.PostVersion })
+	ui.Watch(postVersion.Get, func(_, _ uint64) { l.applyPostUpdate(st.Peek().Post) })
+
+	// The query drives the loads; its first apply here is the initial page.
+	ui.Watch(l.query.Get, func(_, _ app.PostQuery) { l.syncLoad() })
+
+	// The rows' relative times follow a clock stepped at every whole
+	// minute (the 0.11 list asked for a repaint every 30 seconds instead).
+	nowAt := ui.NewSignal(c.Now())
+	var stopClock func()
+	scheduleClock(c, nowAt, &stopClock)
+	ui.OnCleanup(func() {
+		if stopClock != nil {
+			stopClock()
+		}
+	})
+
+	// Auto-load the next page once the viewport nears the loaded content's
+	// end; the watch applies on every scroll place the frame reports.
+	ui.WatchFunc(func() struct{} {
+		l.scroll.Y()
+		l.scroll.MaxY()
+		return struct{}{}
+	}, func(_, _ struct{}) { l.autoLoadMore(theme) }, nil)
+
+	// The per-frame geometry pass: reveal the row a selection asked for,
+	// keep the topmost visible row as the reload anchor, and size the
+	// thumbnails from the laid-out row heights.
+	ui.AfterFrame(func() { l.syncFrameGeometry(theme) })
+
 	l.installShortcuts()
 
 	ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// TODO(mygo 1.0): .Background(guitheme.NewPostPalette(*theme).Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(guitheme.NewPostPalette(*theme).Background)).Children(func() {
-			l.drawHeader(theme, snapshot)
-			l.drawPosts(theme, snapshot)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill),
+			s.Background(func() s.Color { return guitheme.NewPostPalette(*theme()).Background })).Children(func() {
+			l.drawHeader(st, theme)
+			l.drawPosts(st, theme, selection, nowAt)
 		})
 	})
 }
 
-func (l *List) drawHeader(theme *ui.Theme, snapshot app.Snapshot) {
-	title := "聚合源"
-	tagged := snapshot.CurrentTagID != 0
-	if tagged {
-		title = "标签"
-		for _, tag := range snapshot.Tags {
-			if tag.ID == snapshot.CurrentTagID {
-				title = tag.Name
-				break
-			}
-		}
-	} else {
-		for _, feed := range snapshot.Feeds {
-			if feed.ID == snapshot.CurrentFeedID {
-				title = feed.Title
-				break
-			}
-		}
+// scheduleClock steps the list's clock forward at every whole minute, which
+// re-runs the row bindings that derive the relative article times even
+// while no event republishes the snapshot. The cancel of the timer
+// currently scheduled lands in cancelSlot, so the caller can stop the chain
+// when the list's mount goes away.
+func scheduleClock(c *ui.Context, nowAt *ui.Signal[time.Time], cancelSlot *func()) {
+	now := c.Now()
+	next := now.Truncate(time.Minute).Add(time.Minute)
+	// The 10ms spare keeps the tick just past the boundary the truncation
+	// rounds to, as the status bar's scheduling does.
+	*cancelSlot = c.After(next.Sub(now)+10*time.Millisecond, func() {
+		nowAt.Set(c.Now())
+		scheduleClock(c, nowAt, cancelSlot)
+	})
+}
+
+func (l *List) drawHeader(st *ui.Store[app.Snapshot], theme func() *ui.Theme) {
+	title := st.Select(headerTitle)
+	tagged := st.Select(func(snap *app.Snapshot) bool { return snap.CurrentTagID != 0 })
+	unread := st.Select(currentUnread)
+	appearance := st.Select(func(snap *app.Snapshot) guitheme.Appearance {
+		return guitheme.Appearance{Theme: snap.Theme, FontSize: snap.FontSize, FontFamily: snap.UIFontFamily}
+	})
+
+	// The filter buttons rebuild only when their own slice of the query
+	// moves, so a debounced search landing does not remake them.
+	sortAscending := ui.NewMemo(func() bool { return l.query.Get().SortOrder == app.SortOrderAscending })
+	unreadOnly := ui.NewMemo(func() bool { return l.query.Get().UnreadOnly })
+	starredOnly := ui.NewMemo(func() bool { return l.query.Get().StarredOnly })
+
+	ui.Column().Style(s.Width(s.Fill), s.PaddingY(l.scaledBind(theme, 8)), s.PaddingX(l.scaledBind(theme, 12))).Children(func() {
+		ui.Text(func() string { return title.Get() }).
+			Style(s.FontSize(l.scaledBind(theme, 14)), s.FixedLineHeight(l.scaledBind(theme, 20)), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"))
+		// The icon buttons' hover and active colors are constants (the
+		// attributes of a state style are, mygo does not bind them), so the
+		// row reads the appearance once and remakes whole when it moves: a
+		// theme or text-size change rebuilds one row of buttons. The inner
+		// dynamics keep their own rebuild keys, so a filter click still
+		// remakes just its button.
+		ui.Dynamic(func() {
+			appearance.Get()
+			ui.Row().Style(s.MarginTop(l.scaledBind(theme, 4)), s.Wrap(true), s.GapX(l.scaledBind(theme, 4)), s.GapY(l.scaledBind(theme, 4)), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Gap(l.scaledBind(theme, 6))).Children(func() {
+					ui.Text(func() string { return strconv.Itoa(l.total.Get()) + " 篇" }).
+						Style(s.FontSize(l.scaledBind(theme, 11)), s.FixedLineHeight(l.scaledBind(theme, 15)), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return guitheme.NewPostPalette(*theme()).TextMuted }))
+					ui.Box().Style(s.Width(1), s.Height(l.scaledBind(theme, 12)), s.Background(func() s.Color { return guitheme.NewPostPalette(*theme()).Border }))
+					l.badge(theme, func() string { return strconv.Itoa(unread.Get()) + " 未读" })
+				})
+
+				ui.Dynamic(func() {
+					label := "搜索文章"
+					if l.searchOpen.Get() {
+						label = "关闭搜索"
+					}
+					l.iconButton(theme, appicon.Search, label, l.searchOpen.Get(), func() {
+						l.setSearchOpen(!l.searchOpen.Peek())
+					})
+				})
+				ui.Dynamic(func() {
+					sortIcon := appicon.SortDescending
+					sortLabel := "按时间升序排列"
+					if sortAscending.Get() {
+						sortIcon = appicon.SortAscending
+						sortLabel = "按时间降序排列"
+					}
+					l.iconButton(theme, sortIcon, sortLabel, false, func() {
+						l.setSortOrder()
+					})
+				})
+				ui.Row().Style(s.Align(s.Center), s.Gap(l.scaledBind(theme, 4))).Children(func() {
+					ui.Dynamic(func() {
+						label := "只看未读"
+						if !unreadOnly.Get() {
+							label = "显示全部"
+						}
+						l.iconButton(theme, appicon.Mail, label, !unreadOnly.Get(), func() {
+							l.setUnreadOnly(!l.query.Peek().UnreadOnly)
+						})
+					})
+					ui.Dynamic(func() {
+						l.iconButton(theme, appicon.Star, "只看星标", starredOnly.Get(), func() {
+							l.setStarredOnly(!l.query.Peek().StarredOnly)
+						})
+					})
+				})
+				// The mark-all action is scoped to a feed or the aggregate view;
+				// the core has no tag-scoped variant, so the tag view leaves the
+				// button out rather than clearing every feed's unread.
+				ui.Show(func() bool { return !tagged.Get() }, func() {
+					l.iconButton(theme, appicon.CheckAll, "全部标记为已读", false, func() {
+						l.markAllRead(st.Peek().CurrentFeedID)
+					})
+				})
+			})
+		})
+
+		ui.Show(func() bool { return l.searchOpen.Get() }, func() { l.drawSearchPanel(st, theme) })
+	})
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(func() s.Color { return guitheme.NewPostPalette(*theme()).Border }))
+}
+
+// drawSearchPanel draws the open search controls: the scope switch and the
+// debounced draft input. The post theme makes the control surfaces
+// transparent for the list; the segmented control needs the standard
+// surfaces to read as a control, as in the settings window.
+func (l *List) drawSearchPanel(st *ui.Store[app.Snapshot], theme func() *ui.Theme) {
+	appearance := ui.NewMemo(func() guitheme.Appearance {
+		snap := st.Get()
+		return guitheme.Appearance{Theme: snap.Theme, FontSize: snap.FontSize, FontFamily: snap.UIFontFamily}
+	})
+	base := func() *ui.Theme {
+		b := guitheme.New(appearance.Get())
+		b.FontSize = theme().FontSize
+		return b
 	}
-	palette := guitheme.NewPostPalette(*theme)
-
-	// TODO(mygo 1.0): .Padding(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Column().Style(s.Width(s.Fill), s.Padding(l.scaled(theme, 8), l.scaled(theme, 12))).Children(func() {
-		// TODO(mygo 1.0): .FontSize(l.scaled(theme, 14)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .FixedLineHeight(l.scaled(theme, 20)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Text(title).
-			Style(s.FontSize(l.scaled(theme, 14)), s.FixedLineHeight(l.scaled(theme, 20)), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"))
-		// TODO(mygo 1.0): .Margin(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .GapX(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.GapX(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .GapY(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.GapY(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Row().Style(s.Margin(l.scaled(theme, 4), 0, 0, 0), s.Wrap(true), s.GapX(l.scaled(theme, 4)), s.GapY(l.scaled(theme, 4)), s.Align(s.Center)).Children(func() {
-			// TODO(mygo 1.0): .Gap(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Gap(l.scaled(theme, 6))).Children(func() {
-				// TODO(mygo 1.0): .FontSize(l.scaled(theme, 11)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .FixedLineHeight(l.scaled(theme, 15)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .TextColor(palette.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(strconv.Itoa(l.total)+" 篇").
-					Style(s.FontSize(l.scaled(theme, 11)), s.FixedLineHeight(l.scaled(theme, 15)), s.FontFeatures("tnum"), s.TextColor(palette.TextMuted))
-				// TODO(mygo 1.0): .Height(l.scaled(theme, 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(palette.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(s.Width(1), s.Height(l.scaled(theme, 12)), s.Background(palette.Border))
-				l.badge(theme, strconv.Itoa(currentUnread(snapshot))+" 未读", palette.Secondary, palette.SecondaryForeground)
-			})
-
-			searchLabel := "搜索文章"
-			if l.searchOpen {
-				searchLabel = "关闭搜索"
-			}
-			l.iconButton(theme, appicon.Search, searchLabel, l.searchOpen, func() {
-				l.setSearchOpen(!l.searchOpen)
-			})
-			sortIcon := appicon.SortDescending
-			sortLabel := "按时间升序排列"
-			if l.query.SortOrder == app.SortOrderAscending {
-				sortIcon = appicon.SortAscending
-				sortLabel = "按时间降序排列"
-			}
-			l.iconButton(theme, sortIcon, sortLabel, false, func() {
-				l.setSortOrder()
-			})
-			// TODO(mygo 1.0): .Gap(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Style(s.Align(s.Center), s.Gap(l.scaled(theme, 4))).Children(func() {
-				unreadLabel := "只看未读"
-				if !l.query.UnreadOnly {
-					unreadLabel = "显示全部"
-				}
-				l.iconButton(theme, appicon.Mail, unreadLabel, !l.query.UnreadOnly, func() {
-					l.setUnreadOnly(!l.query.UnreadOnly)
-				})
-				l.iconButton(theme, appicon.Star, "只看星标", l.query.StarredOnly, func() {
-					l.setStarredOnly(!l.query.StarredOnly)
-				})
-			})
-			// The mark-all action is scoped to a feed or the aggregate view;
-			// the core has no tag-scoped variant, so the tag view leaves the
-			// button out rather than clearing every feed's unread.
-			if !tagged {
-				l.iconButton(theme, appicon.CheckAll, "全部标记为已读", false, func() {
-					l.markAllRead(snapshot.CurrentFeedID)
-				})
-			}
-		})
-
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if l.searchOpen {
-			// The post theme makes the control surfaces transparent for
-			// the list; the segmented control needs the standard surfaces
-			// to read as a control, as in the settings window.
-			base := guitheme.New(guitheme.Appearance{Theme: snapshot.Theme, FontSize: snapshot.FontSize, FontFamily: snapshot.UIFontFamily})
-			base.FontSize = theme.FontSize
-			ui.Themed(base).Children(func() {
-				// TODO(mygo1.0 S2): the signal only follows the user's flips; S2 mirrors the model's scope back into it
-				scope := ui.Segmented(l.searchScope, "标题", "全文").
-					Label("搜索范围").
-					Style(s.Margin(l.scaled(theme, 6), 0, 0, 0))
-				scope.OnChange(func() { l.setSearchScope(l.searchScope.Peek()) })
-			})
-			inputLabel := "搜索文章标题"
-			placeholder := "搜索标题"
-			if l.searchScope.Peek() == 1 {
-				inputLabel = "搜索文章全文"
-				placeholder = "搜索全文"
-			}
-			// TODO(mygo1.0 S2): draft stays one-shot here; S2 moves the search draft onto the reactive query
-			ui.TextInput(l.search).
-				Placeholder(placeholder).
-				OnChange(func() { l.setSearch(l.search.Peek()) }).Style(s.Margin(l.scaled(theme, 6), 0, 0, 0), s.Height(l.scaled(theme, 28)), s.Radius(l.scaled(theme, 6)), s.Padding(l.scaled(theme, 2), l.scaled(theme, 8)), s.FontSize(l.scaled(theme, 12)), s.FixedLineHeight(l.scaled(theme, 16)), s.PlaceholderColor(palette.TextMuted)).Label(inputLabel).
-				AutoFocus()
-
-		}
+	ui.Themed(base).Children(func() {
+		scope := ui.Segmented(l.searchScope, "标题", "全文").
+			Label("搜索范围").
+			Style(s.MarginTop(l.scaledBind(theme, 6)))
+		scope.OnChange(func() { l.setSearchScope(l.searchScope.Peek()) })
 	})
-	// TODO(mygo 1.0): .Background(palette.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(palette.Border))
+	fulltext := ui.NewMemo(func() bool { return l.searchScope.Get() == 1 })
+	ui.TextInput(l.search).
+		Placeholder(func() string {
+			if fulltext.Get() {
+				return "搜索全文"
+			}
+			return "搜索标题"
+		}).
+		OnChange(func() { l.setSearch(l.search.Peek()) }).
+		Style(s.MarginTop(l.scaledBind(theme, 6)), s.Height(l.scaledBind(theme, 28)), s.Radius(l.scaledBind(theme, 6)),
+			s.PaddingY(l.scaledBind(theme, 2)), s.PaddingX(l.scaledBind(theme, 8)), s.FontSize(l.scaledBind(theme, 12)),
+			s.FixedLineHeight(l.scaledBind(theme, 16)), s.PlaceholderColor(func() s.Color { return guitheme.NewPostPalette(*theme()).TextMuted })).
+		Label(func() string {
+			if fulltext.Get() {
+				return "搜索文章全文"
+			}
+			return "搜索文章标题"
+		}).
+		AutoFocus()
 }
 
-func (l *List) drawPosts(theme *ui.Theme, snapshot app.Snapshot) {
-	// TODO(mygo 1.0): .Padding(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	scrollEl := ui.ScrollView().Style(s.Grow(1), s.Padding(l.scaled(theme, 8), l.scaled(theme, 8))).TrackScroll(l.scroll)
-	viewport := scrollEl.Bounds()
-	anchorKey := ""
+func (l *List) drawPosts(st *ui.Store[app.Snapshot], theme func() *ui.Theme, selection *ui.Memo[app.PostSelection], nowAt *ui.Signal[time.Time]) {
+	appearance := st.Select(func(snap *app.Snapshot) guitheme.Appearance {
+		return guitheme.Appearance{Theme: snap.Theme, FontSize: snap.FontSize, FontFamily: snap.UIFontFamily}
+	})
+	scrollEl := ui.ScrollView().Style(s.Grow(1), s.PaddingY(l.scaledBind(theme, 8)), s.PaddingX(l.scaledBind(theme, 8))).TrackScroll(l.scroll)
+	l.viewport = scrollEl
 	scrollEl.Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if l.loading && len(l.posts) == 0 {
-			// TODO(mygo 1.0): .Gap(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaled(theme, 8))).Children(func() {
+		ui.Show(func() bool { return l.loading.Get() && len(l.posts.Get()) == 0 }, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaledBind(theme, 8))).Children(func() {
 				for range 5 {
 					l.drawSkeletonRow(theme)
 				}
 			})
-			return
-		}
-
-		if len(l.posts) == 0 {
+		})
+		ui.Show(func() bool { return !l.loading.Get() && len(l.posts.Get()) == 0 }, func() {
 			l.drawEmpty(theme)
-			return
-		}
-
-		// TODO(mygo 1.0): .Gap(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaled(theme, 4))).Children(func() {
-			for _, post := range l.posts {
-				l.drawPost(theme, snapshot, post, viewport, &anchorKey)
-			}
-			if l.matchCount() < l.total {
-				l.drawLoadMore(theme)
-			}
+		})
+		ui.Show(func() bool { return len(l.posts.Get()) > 0 }, func() {
+			// The rows' hover color and the load-more button's are constants
+			// (the attributes of a state style are, mygo does not bind
+			// them), so the branch reads the appearance once and remakes
+			// the loaded page when it moves — at most pageSize rows. The
+			// For inside keeps its own rebuild keys, so a post-data change
+			// still reconciles row by row.
+			ui.Dynamic(func() {
+				appearance.Get()
+				ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaledBind(theme, 4))).Children(func() {
+					ui.For(l.posts, postRowKey, func(post app.PostSummary) {
+						l.drawPost(st, theme, selection, nowAt, post)
+					})
+					ui.Show(func() bool {
+						query := l.query.Get()
+						return matchCount(query, l.posts.Get()) < l.total.Get()
+					}, func() {
+						l.drawLoadMore(theme)
+					})
+				})
+			})
 		})
 	})
-	if anchorKey != "" {
-		l.anchorKey = anchorKey
-	}
-	l.autoLoadMore(theme)
 }
 
 // autoLoadMore starts the next page once the user scrolls close to the
 // bottom of the loaded list, so paging no longer depends on clicking the
 // load-more button. The button stays as the fallback for viewports the
 // content does not overflow, where no scroll event can reach the bottom.
-func (l *List) autoLoadMore(theme *ui.Theme) {
-	loading := l.loading
-	hasMore := l.matchCount() < l.total
-	threshold := l.scaled(theme, 72)
+func (l *List) autoLoadMore(theme func() *ui.Theme) {
+	loading := l.loading.Peek()
+	hasMore := matchCount(l.query.Peek(), l.posts.Peek()) < l.total.Peek()
+	threshold := l.scaled(theme(), 72)
 	nearBottom := l.scroll.MaxY() > 0 && l.scroll.Y() >= l.scroll.MaxY()-threshold
 	if !loading && hasMore && nearBottom {
 		l.loadMore()
 	}
 }
 
-func (l *List) drawPost(theme *ui.Theme, snapshot app.Snapshot, post app.PostSummary, viewport ui.Rect, frameAnchor *string) {
-	palette := guitheme.NewPostPalette(*theme)
-	rowKey := postRowKey(post)
-	selected := snapshot.CurrentPost.FeedID == post.FeedID && snapshot.CurrentPost.GUID == post.GUID
-
-	// TODO(mygo 1.0): .Padding(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(postRowBackground(palette, selected)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	row := ui.ButtonBase().Key(rowKey).
-		Style(s.Width(s.Fill), s.Padding(l.scaled(theme, 8), l.scaled(theme, 10)), s.Radius(l.scaled(theme, 6)), s.Background(postRowBackground(palette, selected)),
-			s.Hover(s.Background(palette.Accent.Alpha(0.6))), s.Pressed(s.Scale(0.98)),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).
-		Label(post.Title)
-	bounds := row.Bounds()
-	if *frameAnchor == "" {
-		if viewport.H > 0 && bounds.H > 0 && bounds.Y+bounds.H > viewport.Y {
-			*frameAnchor = rowKey
+// syncFrameGeometry runs after each frame lays out: it reveals the row a
+// selection or a scroll restore asked for, keeps the topmost visible row as
+// the data-change reload's anchor, and sizes each row's thumbnail square
+// from the laid-out card height. It sets signals only to values they lack,
+// so a window at rest asks for no frames.
+func (l *List) syncFrameGeometry(theme func() *ui.Theme) {
+	if l.pendingScroll != "" {
+		if handle, ok := l.rows[l.pendingScroll]; ok {
+			l.pendingScroll = ""
+			handle.el.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		}
 	}
-	side := (bounds.H - 2*l.scaled(theme, 8)) * thumbRatio
-	thumb, showThumb := l.thumbFor(post, side)
+	viewport := l.viewport.Bounds()
+	if viewport.H <= 0 {
+		return
+	}
+	pad := ui.Untrack(func() float32 { return l.scaled(theme(), 8) })
+	bestY := float32(1 << 30)
+	anchor := ""
+	for key, handle := range l.rows {
+		bounds := handle.el.Bounds()
+		if bounds.H <= 0 {
+			continue
+		}
+		side := (bounds.H - 2*pad) * thumbRatio
+		if side != handle.side.Peek() {
+			handle.side.Set(side)
+		}
+		if bounds.Y+bounds.H > viewport.Y && bounds.Y < bestY {
+			bestY, anchor = bounds.Y, key
+		}
+	}
+	if anchor != "" {
+		l.anchorKey = anchor
+	}
+}
+
+func (l *List) drawPost(
+	st *ui.Store[app.Snapshot],
+	theme func() *ui.Theme,
+	selection *ui.Memo[app.PostSelection],
+	nowAt *ui.Signal[time.Time],
+	post app.PostSummary,
+) {
+	palette := func() guitheme.PostPalette { return guitheme.NewPostPalette(*theme()) }
+	rowKey := postRowKey(post)
+	selected := func() bool {
+		current := selection.Get()
+		return current.FeedID == post.FeedID && current.GUID == post.GUID
+	}
+
+	// The thumbnail square's edge follows the laid-out card height; the
+	// frame pass writes it, and the version signal wakes this row's
+	// condition when a load lands.
+	side := ui.NewSignal(float32(0))
+	handle := &postRowHandle{side: side}
+	l.rows[rowKey] = handle
+	ui.OnCleanup(func() { delete(l.rows, rowKey) })
+
+	row := ui.ButtonBase().
+		Style(s.Width(s.Fill), s.PaddingY(l.scaledBind(theme, 8)), s.PaddingX(l.scaledBind(theme, 10)), s.Radius(l.scaledBind(theme, 6)),
+			s.Background(func() s.Color { return postRowBackground(palette(), selected()) }),
+			// The hover color is a constant of the state style — mygo does
+			// not bind state attributes — read once as the row is made; the
+			// appearance Dynamic above remakes the page when the theme
+			// moves, so the constant follows it.
+			s.Hover(s.Background(palette().Accent.Alpha(0.6))), s.Pressed(s.Scale(0.98)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).
+		Label(post.Title)
+	handle.el = row
+
+	// The row body re-runs only when this post's data moves (the For row is
+	// made anew), so everything derived from the post is read once here; a
+	// read/starred flip remakes just this row, as the 0.11 frame redraw did
+	// for every row at once.
+	sideOf := func() float32 { return side.Get() }
 	row.Children(func() {
-		// TODO(mygo 1.0): .Gap(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Row().Style(s.Width(s.Fill), s.Gap(l.scaled(theme, 10))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(l.scaledBind(theme, 10))).Children(func() {
 			ui.Column().Style(s.Grow(1)).Children(func() {
-				titleStyle := []s.Attr{s.FontSize(l.scaled(theme, 13)), s.LineHeight(1.375), s.MaxLines(2), s.Ellipsis("…")}
+				titleStyle := []s.Attr{s.FontSize(l.scaledBind(theme, 13)), s.LineHeight(1.375), s.MaxLines(2), s.Ellipsis("…")}
 				if post.Read {
-					titleStyle = append(titleStyle, s.TextColor(palette.TextMuted))
+					titleStyle = append(titleStyle, s.TextColor(func() s.Color { return palette().TextMuted }))
 				} else {
 					titleStyle = append(titleStyle, s.FontWeight(600))
 				}
 				ui.Text(post.Title).Style(titleStyle...)
 
 				if post.Summary != "" {
-					// TODO(mygo 1.0): .Margin(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					// TODO(mygo 1.0): .FontSize(l.scaled(theme, 11)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					// TODO(mygo 1.0): .TextColor(palette.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(post.Summary).
-						Style(s.Margin(l.scaled(theme, 4), 0, 0, 0), s.FontSize(l.scaled(theme, 11)), s.LineHeight(1.625), s.MaxLines(2), s.Ellipsis("…"), s.TextColor(palette.TextMuted))
+						Style(s.MarginTop(l.scaledBind(theme, 4)), s.FontSize(l.scaledBind(theme, 11)), s.LineHeight(1.625), s.MaxLines(2), s.Ellipsis("…"), s.TextColor(func() s.Color { return palette().TextMuted }))
 				}
 
-				// TODO(mygo 1.0): .Margin(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Gap(l.scaled(theme, 3)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Row().Style(s.Margin(l.scaled(theme, 6), 0, 0, 0), s.Align(s.Center), s.Gap(l.scaled(theme, 3))).Children(func() {
+				ui.Row().Style(s.MarginTop(l.scaledBind(theme, 6)), s.Align(s.Center), s.Gap(l.scaledBind(theme, 3))).Children(func() {
 					if !post.Read {
-						// TODO(mygo 1.0): .Size(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						// TODO(mygo 1.0): .Radius(l.scaled(theme, 3)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						// TODO(mygo 1.0): .Background(palette.Primary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						ui.Box().Style(s.NoShrink(true), s.Width(l.scaled(theme, 6)), s.Height(l.scaled(theme, 6)), s.Radius(l.scaled(theme, 3)), s.Background(palette.Primary))
+						ui.Box().Style(s.NoShrink(true), s.Width(l.scaledBind(theme, 6)), s.Height(l.scaledBind(theme, 6)), s.Radius(l.scaledBind(theme, 3)), s.Background(func() s.Color { return palette().Primary }))
 					}
-					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-					for index, item := range postMetaItems(snapshot, post) {
+					for index, item := range l.postMetaItems(st, post, nowAt) {
 						if index > 0 {
-							// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-							// TODO(mygo 1.0): .TextColor(palette.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							ui.Text("·").
-								Style(s.FontSize(l.scaled(theme, 10)), s.SingleLine(true), s.TextColor(palette.TextMuted))
+								Style(s.FontSize(l.scaledBind(theme, 10)), s.SingleLine(true), s.TextColor(func() s.Color { return palette().TextMuted }))
 						}
 						metaStyle := []s.Attr{s.SingleLine(true)}
 						if item.maxWidth > 0 {
-							metaStyle = append(metaStyle, s.MaxWidth(l.scaled(theme, item.maxWidth)))
+							metaStyle = append(metaStyle, s.MaxWidth(l.scaledBind(theme, item.maxWidth)))
 						}
 						if item.shrink {
 							metaStyle = append(metaStyle, s.Shrink(1))
 						}
 						metaStyle = append(metaStyle, s.Ellipsis("…"))
-						l.metaText(theme, item.value).Style(metaStyle...)
+						l.metaText(theme, item.text).Style(metaStyle...)
 					}
 				})
 				if len(post.Tags) > 0 {
 					l.drawTagChips(theme, post.Tags)
 				}
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if showThumb {
-				// TODO(mygo 1.0): .Size(side) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Radius(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Image(func() ui.ImageSource { return thumb.source }).
-					Fit(ui.Cover).Style(s.Width(side), s.Height(side), s.Radius(l.scaled(theme, 6)), s.AlignSelf(s.Center), s.NoShrink(true))
-			}
+			ui.Show(func() bool { return l.showThumb(post, sideOf) }, func() {
+				ui.Image(func() ui.ImageSource {
+					l.thumbVersion.Get()
+					return l.thumbs[post.Image].source
+				}).
+					Fit(ui.Cover).Style(s.Width(sideOf), s.Height(sideOf), s.Radius(l.scaledBind(theme, 6)), s.AlignSelf(s.Center), s.NoShrink(true))
+			})
 		})
 	})
 	row.OnClick(func() {
+		// The direction reads the list and the selection here, on the UI
+		// thread; the callback goroutine only reports the choice, whose
+		// cancel-extraction semantics live in the application.
+		direction := l.directionFor(l.model.Snapshot().CurrentPost, post)
 		selected := post
 		l.runAsync(func() {
-			snapshot := l.model.Snapshot()
-			l.callbacks.Select(selected, l.directionFor(snapshot.CurrentPost, selected))
+			l.callbacks.Select(selected, direction)
 		})
 	})
 	row.ContextMenu(func(menu *ui.Menu) {
@@ -475,14 +687,30 @@ func (l *List) drawPost(theme *ui.Theme, snapshot app.Snapshot, post app.PostSum
 			l.openOriginal(post)
 		})
 	})
-	l.scrollPending(rowKey, row)
 }
 
-func (l *List) metaText(theme *ui.Theme, value string) ui.Element {
-	// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .TextColor(guitheme.NewPostPalette(*theme).TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	return ui.Text(value).
-		Style(s.FontSize(l.scaled(theme, 10)), s.SingleLine(true), s.TextColor(guitheme.NewPostPalette(*theme).TextMuted), s.FontFeatures("tnum"))
+// showThumb reports whether the row draws its thumbnail now: the image
+// exists, decoded or known missing (the version signal tracks landings),
+// and the card grew past the minimum square.
+func (l *List) showThumb(post app.PostSummary, side func() float32) bool {
+	if post.Image == "" {
+		return false
+	}
+	l.thumbVersion.Get()
+	thumb, ok := l.thumbs[post.Image]
+	if !ok {
+		l.loadThumb(post.Image)
+		return false
+	}
+	if thumb.missing || side() < minThumbSide {
+		return false
+	}
+	return true
+}
+
+func (l *List) metaText(theme func() *ui.Theme, text func() string) ui.Element {
+	return ui.Text(text).
+		Style(s.FontSize(l.scaledBind(theme, 10)), s.SingleLine(true), s.TextColor(func() s.Color { return guitheme.NewPostPalette(*theme()).TextMuted }), s.FontFeatures("tnum"))
 }
 
 // maxTagChips bounds the chips a list row shows; the rest collapse into a
@@ -491,57 +719,40 @@ const maxTagChips = 3
 
 // drawTagChips draws the row's tag chips as low-saturation capsules under
 // the meta line. A post without tags draws no chips line at all.
-func (l *List) drawTagChips(theme *ui.Theme, tags []app.TagRef) {
-	// TODO(mygo 1.0): .Margin(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Gap(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Row().Style(s.Margin(l.scaled(theme, 4), 0, 0, 0), s.Align(s.Center), s.Gap(l.scaled(theme, 4))).Children(func() {
+func (l *List) drawTagChips(theme func() *ui.Theme, tags []app.TagRef) {
+	palette := func() guitheme.PostPalette { return guitheme.NewPostPalette(*theme()) }
+	ui.Row().Style(s.MarginTop(l.scaledBind(theme, 4)), s.Align(s.Center), s.Gap(l.scaledBind(theme, 4))).Children(func() {
 		for index, tag := range tags {
 			if index >= maxTagChips {
-				// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .TextColor(guitheme.NewPostPalette(*theme).TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("+"+strconv.Itoa(len(tags)-maxTagChips)).
-					Style(s.FontSize(l.scaled(theme, 10)), s.SingleLine(true), s.FontFeatures("tnum"), s.TextColor(guitheme.NewPostPalette(*theme).TextMuted))
+					Style(s.FontSize(l.scaledBind(theme, 10)), s.SingleLine(true), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return palette().TextMuted }))
 				break
 			}
-			colors := guitheme.TagChipColors(*theme, tag.Color)
-			// TODO(mygo 1.0): .Padding(l.scaled(theme, 2)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Radius(l.scaled(theme, 7)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(colors.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Style(s.Align(s.Center), s.Padding(l.scaled(theme, 2), l.scaled(theme, 6)), s.Radius(l.scaled(theme, 7)), s.Background(colors.Background)).Children(func() {
-				// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .TextColor(colors.Foreground) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			colors := guitheme.TagChipColors(*theme(), tag.Color)
+			ui.Row().Style(s.Align(s.Center), s.PaddingY(l.scaledBind(theme, 2)), s.PaddingX(l.scaledBind(theme, 6)), s.Radius(l.scaledBind(theme, 7)), s.Background(colors.Background)).Children(func() {
+				foreground := colors.Foreground
 				ui.Text(tag.Name).
-					Style(s.FontSize(l.scaled(theme, 10)), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(colors.Foreground))
+					Style(s.FontSize(l.scaledBind(theme, 10)), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(foreground))
 			})
 		}
 	})
 }
 
-// thumbFor returns the decoded thumbnail of post and whether the card draws
-// it this frame. side is the square's edge: a share of the card's content
-// height from the row's previous-frame bounds. The card height is
-// text-driven and stable per post, so sizing the image to it never feeds
-// back into the row height.
-func (l *List) thumbFor(post app.PostSummary, side float32) (postThumb, bool) {
-	if post.Image == "" {
-		return postThumb{}, false
-	}
-	thumb, ok := l.thumbs[post.Image]
-	if !ok {
-		l.loadThumb(post.Image)
-		return postThumb{}, false
-	}
-	if thumb.missing || side < minThumbSide {
-		return postThumb{}, false
-	}
-	return thumb, true
-}
-
 // loadThumb fetches and decodes one article image off the main thread. The
 // media cache behind the callback deduplicates downloads and remembers
-// failures, so a missing thumbnail is not retried on every frame.
+// failures, so a missing thumbnail is not retried on every frame. The
+// result lands on the UI thread through the window context's Post, and the
+// thumbVersion bump wakes the row conditions the landing concerns — the
+// 0.11 loader invalidated the window from the goroutine.
 func (l *List) loadThumb(source string) {
 	if l.callbacks.Image == nil || l.loadingThumb[source] {
+		return
+	}
+	ctx := l.ctx.Load()
+	if ctx == nil {
+		// No window context to land the result on; the row asks again on
+		// its next rebuild, so drop the attempt without latching the
+		// loading flag.
 		return
 	}
 	if len(l.thumbs) >= maxThumbs {
@@ -559,9 +770,10 @@ func (l *List) loadThumb(source string) {
 				thumb = postThumb{source: decoded}
 			}
 		}
-		l.submit(func() {
+		ctx.Post(func() {
 			delete(l.loadingThumb, source)
 			l.thumbs[source] = thumb
+			l.thumbVersion.Set(l.thumbVersion.Peek() + 1)
 		})
 	}()
 }
@@ -569,45 +781,39 @@ func (l *List) loadThumb(source string) {
 // metaItem is one field of a row's meta line, with an optional width cap and
 // a shrink flag for the field that yields space first when the row overflows.
 type metaItem struct {
-	value    string
+	text     func() string
 	maxWidth float32 // zero means no cap
 	shrink   bool
 }
 
 // postMetaItems collects a row's meta-line fields in display order: the feed
 // name when the aggregate view mixes sources, then time and reading length.
-// The caller renders them separated by middots.
-func postMetaItems(snapshot app.Snapshot, post app.PostSummary) []metaItem {
+// The caller renders them separated by middots. The snapshot read is a
+// one-shot: the row is made anew whenever its post moves, and a selection
+// change reloads the list, so nothing here needs to follow the store.
+func (l *List) postMetaItems(st *ui.Store[app.Snapshot], post app.PostSummary, nowAt *ui.Signal[time.Time]) []metaItem {
+	snapshot := st.Peek()
 	items := make([]metaItem, 0, 3)
 	if snapshot.CurrentFeedID == app.AggregateFeedID {
 		if title := feedTitle(snapshot.Feeds, post.FeedID); title != "" {
-			items = append(items, metaItem{value: title, maxWidth: 112})
+			items = append(items, metaItem{text: func() string { return title }, maxWidth: 112})
 		}
 	}
-	items = append(items, metaItem{value: appformat.RelativeTime(post.PublishedAt, snapshot.RelativeStart)})
+	items = append(items, metaItem{
+		text: func() string { return appformat.RelativeTime(post.PublishedAt, nowAt.Get()) },
+	})
 	if post.WordCount > 0 {
+		value := appformat.ReadingMinutes(post.WordCount) + " · " + appformat.WordCount(post.WordCount)
 		items = append(items, metaItem{
-			value:  appformat.ReadingMinutes(post.WordCount) + " · " + appformat.WordCount(post.WordCount),
+			text:   func() string { return value },
 			shrink: true,
 		})
 	}
 	return items
 }
 
-func (l *List) scrollPending(rowKey string, row ui.Element) {
-	pending := l.pendingScroll == rowKey
-	if pending {
-		l.pendingScroll = ""
-	}
-	if pending {
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
-	}
-}
-
 func (l *List) installShortcuts() {
 	c := ui.Current()
-	// TODO(mygo1.0 S2): the relative-time refresh needs a real timer channel; S2 re-wires it onto a signal-driven repaint
-	c.After(timeRefresh, l.redraw)
 	if c.FocusTakesText() {
 		return
 	}
@@ -623,7 +829,7 @@ func (l *List) installShortcuts() {
 // the loaded list: 1 later, -1 earlier, 0 unknown. It runs on the main
 // thread.
 func (l *List) directionFor(current app.PostSelection, post app.PostSummary) int {
-	return selectionDirection(l.posts, current, post)
+	return selectionDirection(l.posts.Peek(), current, post)
 }
 
 // selectionDirection compares the selected post against the current
@@ -656,7 +862,9 @@ func selectionDirection(posts []app.PostSummary, current app.PostSelection, post
 }
 
 // SelectNeighbour selects and reveals the next loaded article without
-// wrapping. It runs on the main thread.
+// wrapping. It runs on the main thread; the reveal rides the frame the
+// selection's snapshot publish lays out (the frame pass reveals
+// pendingScroll), in place of the 0.11 forced redraw.
 func (l *List) SelectNeighbour(delta int, onlyUnread bool) {
 	snapshot := l.model.Snapshot()
 	direction := 1
@@ -664,11 +872,12 @@ func (l *List) SelectNeighbour(delta int, onlyUnread bool) {
 		direction = -1
 	}
 
-	if len(l.posts) == 0 {
+	posts := l.posts.Peek()
+	if len(posts) == 0 {
 		return
 	}
 	current := -1
-	for index, post := range l.posts {
+	for index, post := range posts {
 		if post.FeedID == snapshot.CurrentPost.FeedID && post.GUID == snapshot.CurrentPost.GUID {
 			current = index
 			break
@@ -678,18 +887,18 @@ func (l *List) SelectNeighbour(delta int, onlyUnread bool) {
 	if current >= 0 {
 		index = current + direction
 	} else if direction < 0 {
-		index = len(l.posts) - 1
+		index = len(posts) - 1
 	}
-	for index >= 0 && index < len(l.posts) {
-		if !onlyUnread || !l.posts[index].Read {
+	for index >= 0 && index < len(posts) {
+		if !onlyUnread || !posts[index].Read {
 			break
 		}
 		index += direction
 	}
-	if index < 0 || index >= len(l.posts) {
+	if index < 0 || index >= len(posts) {
 		return
 	}
-	post := l.posts[index]
+	post := posts[index]
 	l.pendingScroll = postRowKey(post)
 	callbacks := l.callbacks
 
@@ -704,16 +913,16 @@ func (l *List) SelectNeighbour(delta int, onlyUnread bool) {
 		}
 		callbacks.Select(post, selectDirection)
 	}
-	l.redraw()
 }
 
 func (l *List) activateSelection() {
 	snapshot := l.model.Snapshot()
-	if len(l.posts) == 0 {
+	posts := l.posts.Peek()
+	if len(posts) == 0 {
 		return
 	}
-	post := l.posts[0]
-	for _, candidate := range l.posts {
+	post := posts[0]
+	for _, candidate := range posts {
 		if candidate.FeedID == snapshot.CurrentPost.FeedID &&
 			candidate.GUID == snapshot.CurrentPost.GUID {
 			post = candidate
@@ -730,7 +939,7 @@ func (l *List) toggleSelectedStar() {
 	snapshot := l.model.Snapshot()
 	var post app.PostSummary
 	found := false
-	for _, candidate := range l.posts {
+	for _, candidate := range l.posts.Peek() {
 		if candidate.FeedID == snapshot.CurrentPost.FeedID &&
 			candidate.GUID == snapshot.CurrentPost.GUID {
 			post = candidate
@@ -743,314 +952,245 @@ func (l *List) toggleSelectedStar() {
 	}
 }
 
-func (l *List) drawLoadMore(theme *ui.Theme) {
-	palette := guitheme.NewPostPalette(*theme)
-	label := fmt.Sprintf("加载更多（还有 %d 篇）", l.total-l.matchCount())
-	if l.loading {
-		label = "加载中…"
+func (l *List) drawLoadMore(theme func() *ui.Theme) {
+	palette := func() guitheme.PostPalette { return guitheme.NewPostPalette(*theme()) }
+	label := func() string {
+		if l.loading.Get() {
+			return "加载中…"
+		}
+		query := l.query.Get()
+		return fmt.Sprintf("加载更多（还有 %d 篇）", l.total.Get()-matchCount(query, l.posts.Get()))
 	}
-	// TODO(mygo 1.0): .Margin(l.scaled(theme, 4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Height(l.scaled(theme, 36)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Padding(l.scaled(theme, 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	button := ui.ButtonBase().Style(s.Margin(l.scaled(theme, 4), 0, 0, 0), s.Width(s.Fill), s.Height(l.scaled(theme, 36)), s.Padding(0, l.scaled(theme, 12)), s.Radius(l.scaled(theme, 6)),
-		s.Hover(s.Background(palette.Accent), s.TextColor(palette.AccentForeground))).
-		Label(label)
-	foreground := palette.TextMuted
-	if l.loading {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-		button.Style(ui.LiveOpacity(0.5))
-	}
-	button.Children(func() {
-		// TODO(mygo 1.0): .Gap(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(l.scaled(theme, 8))).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if l.loading {
-				// TODO(mygo 1.0): .Size(l.scaled(theme, 14)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .TextColor(foreground) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Spinner().
-					Style(s.Width(l.scaled(theme, 14)), s.Height(l.scaled(theme, 14)), s.TextColor(foreground))
+	button := ui.ButtonBase().Style(s.MarginTop(l.scaledBind(theme, 4)), s.Width(s.Fill), s.Height(l.scaledBind(theme, 36)), s.PaddingX(l.scaledBind(theme, 12)), s.Radius(l.scaledBind(theme, 6)),
+		// The hover colors are constants of the state styles — mygo does
+		// not bind state attributes — read once as the button is made; the
+		// appearance Dynamic around the loaded page remakes it when the
+		// theme moves, so they follow it.
+		s.Hover(s.Background(palette().Accent), s.TextColor(palette().AccentForeground)),
+		// The 0.11 button dimmed while loading (LiveOpacity); opacity is a
+		// style attribute now.
+		s.Opacity(func() float32 {
+			if l.loading.Get() {
+				return 0.5
 			}
-			// TODO(mygo 1.0): .FontSize(l.scaled(theme, 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .FixedLineHeight(l.scaled(theme, 16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .TextColor(foreground) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			return 1
+		})).
+		Label(label)
+	button.Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(l.scaledBind(theme, 8))).Children(func() {
+			ui.Show(func() bool { return l.loading.Get() }, func() {
+				ui.Spinner().
+					Style(s.Width(l.scaledBind(theme, 14)), s.Height(l.scaledBind(theme, 14)), s.TextColor(func() s.Color { return palette().TextMuted }))
+			})
 			ui.Text(label).
-				Style(s.FontSize(l.scaled(theme, 12)), s.FixedLineHeight(l.scaled(theme, 16)), s.FontWeight(500), s.TextColor(foreground))
+				Style(s.FontSize(l.scaledBind(theme, 12)), s.FixedLineHeight(l.scaledBind(theme, 16)), s.FontWeight(500), s.TextColor(func() s.Color { return palette().TextMuted }))
 		})
 	})
-	button.Disabled(l.loading)
+	button.Disabled(func() bool { return l.loading.Get() })
 	button.OnClick(func() {
 		l.loadMore()
 	})
 }
 
-func (l *List) drawEmpty(theme *ui.Theme) {
-	palette := guitheme.NewPostPalette(*theme)
-	filtered := l.query.UnreadOnly || l.query.StarredOnly
+func (l *List) drawEmpty(theme func() *ui.Theme) {
+	palette := func() guitheme.PostPalette { return guitheme.NewPostPalette(*theme()) }
+	query := l.query.Peek()
+	filtered := query.UnreadOnly || query.StarredOnly
 	title := "暂时没有文章"
 	hint := "刷新订阅源后再来看看。"
 	if filtered {
 		title = "没有符合条件的文章"
 		hint = "关掉筛选，或者刷新这个订阅源。"
 	}
-	// TODO(mygo 1.0): .Gap(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Padding(l.scaled(theme, 40)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(l.scaled(theme, 8)), s.Padding(l.scaled(theme, 40), l.scaled(theme, 24))).Children(func() {
-		// TODO(mygo 1.0): .Size(l.scaled(theme, 36)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .TextColor(palette.TextMuted.Alpha(0.4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+		s.Gap(l.scaledBind(theme, 8)), s.PaddingY(l.scaledBind(theme, 40)), s.PaddingX(l.scaledBind(theme, 24))).Children(func() {
 		ui.Icon(appicon.File).
-			Style(s.Width(l.scaled(theme, 36)), s.Height(l.scaled(theme, 36)), s.TextColor(palette.TextMuted.Alpha(0.4)))
-		// TODO(mygo 1.0): .FontSize(l.scaled(theme, 14)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .FixedLineHeight(l.scaled(theme, 20)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .TextColor(palette.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			Style(s.Width(l.scaledBind(theme, 36)), s.Height(l.scaledBind(theme, 36)), s.TextColor(func() s.Color { return palette().TextMuted.Alpha(0.4) }))
 		ui.Text(title).
-			Style(s.FontSize(l.scaled(theme, 14)), s.FixedLineHeight(l.scaled(theme, 20)), s.TextColor(palette.TextMuted))
-		// TODO(mygo 1.0): .MaxWidth(l.scaled(theme, 224)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .FontSize(l.scaled(theme, 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .TextColor(palette.TextMuted.Alpha(0.7)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			Style(s.FontSize(l.scaledBind(theme, 14)), s.FixedLineHeight(l.scaledBind(theme, 20)), s.TextColor(func() s.Color { return palette().TextMuted }))
 		ui.Text(hint).
-			Style(s.MaxWidth(l.scaled(theme, 224)), s.FontSize(l.scaled(theme, 12)), s.LineHeight(1.625), s.TextColor(palette.TextMuted.Alpha(0.7)), s.TextAlign(s.Center))
+			Style(s.MaxWidth(l.scaledBind(theme, 224)), s.FontSize(l.scaledBind(theme, 12)), s.LineHeight(1.625), s.TextColor(func() s.Color { return palette().TextMuted.Alpha(0.7) }), s.TextAlign(s.Center))
 	})
 }
 
-func (l *List) drawSkeletonRow(theme *ui.Theme) {
-	palette := guitheme.NewPostPalette(*theme)
-	// TODO(mygo 1.0): .Gap(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Padding(l.scaled(theme, 8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaled(theme, 8)), s.Padding(l.scaled(theme, 8), l.scaled(theme, 10))).Children(func() {
-		// TODO(mygo 1.0): .Height(l.scaled(theme, 14)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(palette.Primary.Alpha(0.1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Height(l.scaled(theme, 14)), s.Width(s.Percent(75.0)), s.Background(palette.Primary.Alpha(0.1)))
-		// TODO(mygo 1.0): .Height(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(palette.Primary.Alpha(0.1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Height(l.scaled(theme, 10)), s.Width(s.Fill), s.Background(palette.Primary.Alpha(0.1)))
-		// TODO(mygo 1.0): .Height(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(palette.Primary.Alpha(0.1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Height(l.scaled(theme, 10)), s.Width(s.Percent(83.0)), s.Background(palette.Primary.Alpha(0.1)))
+func (l *List) drawSkeletonRow(theme func() *ui.Theme) {
+	palette := func() guitheme.PostPalette { return guitheme.NewPostPalette(*theme()) }
+	ui.Column().Style(s.Width(s.Fill), s.Gap(l.scaledBind(theme, 8)), s.PaddingY(l.scaledBind(theme, 8)), s.PaddingX(l.scaledBind(theme, 10))).Children(func() {
+		ui.Box().Style(s.Height(l.scaledBind(theme, 14)), s.Width(s.Percent(75.0)), s.Background(func() s.Color { return palette().Primary.Alpha(0.1) }))
+		ui.Box().Style(s.Height(l.scaledBind(theme, 10)), s.Width(s.Fill), s.Background(func() s.Color { return palette().Primary.Alpha(0.1) }))
+		ui.Box().Style(s.Height(l.scaledBind(theme, 10)), s.Width(s.Percent(83.0)), s.Background(func() s.Color { return palette().Primary.Alpha(0.1) }))
 	})
 }
 
 func (l *List) iconButton(
-
-	theme *ui.Theme,
+	theme func() *ui.Theme,
 	icon *ui.SVG,
 	label string,
 	active bool,
 	action func(),
 ) {
-	widget.IconButton(guitheme.PostIconButtonColors(guitheme.NewPostPalette(*theme)), widget.IconButtonOptions{
+	widget.IconButton(guitheme.PostIconButtonColors(guitheme.NewPostPalette(*theme())), widget.IconButtonOptions{
 		Icon:     icon,
 		Label:    label,
-		Size:     l.scaled(theme, 28),
-		IconSize: l.scaled(theme, 14),
-		Radius:   l.scaled(theme, 6),
+		Size:     l.scaled(theme(), 28),
+		IconSize: l.scaled(theme(), 14),
+		Radius:   l.scaled(theme(), 6),
 		Enabled:  true,
 		Active:   active,
 		Action:   action,
 	})
 }
 
-func (l *List) badge(theme *ui.Theme, label string, background, foreground s.Color) {
-	// TODO(mygo 1.0): .Height(l.scaled(theme, 16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Padding(l.scaled(theme, 6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+func (l *List) badge(theme func() *ui.Theme, label func() string) {
+	palette := func() guitheme.PostPalette { return guitheme.NewPostPalette(*theme()) }
 	ui.Row().
-		Style(s.Height(l.scaled(theme, 16)), s.Padding(0, l.scaled(theme, 6)), s.Radius(999), s.Background(background)).Children(func() {
-		// TODO(mygo 1.0): .FontSize(l.scaled(theme, 10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		Style(s.Height(l.scaledBind(theme, 16)), s.PaddingY(0), s.PaddingX(l.scaledBind(theme, 6)), s.Radius(999), s.Background(func() s.Color { return palette().Secondary })).Children(func() {
 		ui.Text(label).
-			Style(s.FontSize(l.scaled(theme, 10)), s.FontWeight(500), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(foreground))
+			Style(s.FontSize(l.scaledBind(theme, 10)), s.FontWeight(500), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(func() s.Color { return palette().SecondaryForeground }))
 	})
 }
 
-func (l *List) syncState(snapshot app.Snapshot) {
-	if snapshot.PostSort != "" {
-		l.query.SortBy = app.SortField(snapshot.PostSort)
-	}
-	if snapshot.PostVersion != l.appliedPostVersion {
-		l.appliedPostVersion = snapshot.PostVersion
-		for index, post := range l.posts {
-			if post.FeedID == snapshot.Post.FeedID && post.GUID == snapshot.Post.GUID {
-				l.adjustTotal(post, snapshot.Post)
-				l.posts[index].Read = snapshot.Post.Read
-				l.posts[index].Starred = snapshot.Post.Starred
-				break
-			}
-		}
-	}
-
-	changedFeed := snapshot.CurrentFeedID != l.loadedFeed
-	changedTag := snapshot.CurrentTagID != l.loadedTag
-	changedQuery := l.query != l.loadedQuery
-	changedPosts := snapshot.PostsVersion != l.loadedVersion
-	needsLoad := l.forceReload || l.loadVersion == 0 || changedFeed || changedTag || changedQuery
-	if !needsLoad {
-		// A refresh bumps PostsVersion once per completed feed; coalesce
-		// that burst into one debounced reload instead of one per feed.
-		if changedPosts && !l.loading {
-			l.scheduleReload()
-		}
+// syncLoad starts the load the current state needs, if any: the query the
+// loaded posts do not answer yet, or a forced reload. A query change during
+// a load queues for the completion to run, which keeps the 0.11 frame loop's
+// "check again once idle" behavior without frames.
+func (l *List) syncLoad() {
+	if l.loading.Peek() {
+		l.reloadQueued = true
 		return
 	}
-	if l.loading {
+	query := l.query.Peek()
+	if query == l.loadedKey && !l.forceReload {
 		return
 	}
 	l.forceReload = false
-	l.loadedFeed = snapshot.CurrentFeedID
-	l.loadedTag = snapshot.CurrentTagID
-	l.loadedVersion = snapshot.PostsVersion
-	l.query.FeedID = snapshot.CurrentFeedID
-	l.query.TagID = snapshot.CurrentTagID
-	query := l.query
-	query.FeedID = snapshot.CurrentFeedID
-	query.TagID = snapshot.CurrentTagID
-	query.Offset = 0
-	query.Limit = pageSize
+	fetch := query
+	fetch.Offset = 0
+	fetch.Limit = pageSize
 	if l.reloadLimit > pageSize {
 		// A data-change reload fetches enough rows to cover what the user
 		// had scrolled through, so the scroll anchor survives the reload.
-		query.Limit = l.reloadLimit
+		fetch.Limit = l.reloadLimit
 		l.reloadLimit = 0
 	}
-	l.loadedQuery = l.query
-	l.loadVersion++
-	generation := l.loadVersion
-	l.loading = true
-	callbacks := l.callbacks
-	l.redraw()
-
-	go func() {
-		page, err := callbacks.List(query)
-		l.submit(func() {
-			if generation != l.loadVersion {
-				return
-			}
-			if err == nil {
-				l.posts = page.Posts
-				l.total = page.Total
-				l.applyScrollRestore()
-			} else {
-				l.preserveScroll = false
-			}
-			l.loading = false
-		})
-		if err != nil && callbacks.Notify != nil {
-			callbacks.Notify("error", "无法读取文章："+err.Error())
-		}
-	}()
+	l.loadedKey = query
+	l.loadGeneration++
+	generation := l.loadGeneration
+	l.loading.Set(true)
+	l.fetchPage(generation, fetch, false)
 }
 
-func (l *List) setSortOrder() {
-	if l.query.SortOrder == app.SortOrderAscending {
-		l.query.SortOrder = app.SortOrderDescending
-	} else {
-		l.query.SortOrder = app.SortOrderAscending
-	}
-	l.redraw()
-}
-
-func (l *List) setUnreadOnly(active bool) {
-	l.query.UnreadOnly = active
-	l.redraw()
-}
-
-func (l *List) setStarredOnly(active bool) {
-	l.query.StarredOnly = active
-	l.redraw()
-}
-
-func (l *List) setSearchOpen(open bool) {
-	l.searchOpen = open
-	if !open {
-		l.search.Set("")
-		l.query.Search = ""
-		if l.searchTimer != nil {
-			l.searchTimer.Stop()
-			l.searchTimer = nil
-		}
-	}
-	l.redraw()
-}
-
-func (l *List) setSearchScope(scope int) {
-	l.searchScope.Set(scope)
-	l.query.SearchScope = app.SearchScopeTitle
-	if scope == 1 {
-		l.query.SearchScope = app.SearchScopeFulltext
-	}
-	l.redraw()
-}
-
-func (l *List) setSearch(value string) {
-	if l.searchTimer != nil {
-		l.searchTimer.Stop()
-	}
-	query := strings.TrimSpace(value)
-	if query == "" {
-		l.search.Set(query)
-		l.query.Search = query
-		l.redraw()
-		return
-	}
-	l.searchTimer = time.AfterFunc(searchDelay, func() {
-		l.submit(func() {
-			l.search.Set(query)
-			l.query.Search = query
-			l.searchTimer = nil
-		})
-	})
-	l.redraw()
-}
-
+// loadMore appends the next page once the viewport nears the loaded end
+// (the scroll watch) or the load-more button asks.
 func (l *List) loadMore() {
-	if l.loading {
+	if l.loading.Peek() {
 		return
 	}
-	query := l.query
-	query.Offset = l.matchCount()
-	query.Limit = pageSize
-	l.loadVersion++
-	generation := l.loadVersion
-	l.loading = true
-	callbacks := l.callbacks
-	l.redraw()
+	fetch := l.query.Peek()
+	fetch.Offset = matchCount(l.query.Peek(), l.posts.Peek())
+	fetch.Limit = pageSize
+	l.loadGeneration++
+	generation := l.loadGeneration
+	l.loading.Set(true)
+	l.fetchPage(generation, fetch, true)
+}
 
+// fetchPage runs one List query off the UI thread and lands the answer
+// through Context.Post, whose platform guard drops it once the window
+// closes — the 0.11 submit's window liveness check, minus the check.
+func (l *List) fetchPage(generation int, fetch app.PostQuery, appendPage bool) {
+	callbacks := l.callbacks
+	ctx := l.ctx.Load()
 	go func() {
-		page, err := callbacks.List(query)
-		l.submit(func() {
-			if generation != l.loadVersion {
-				return
-			}
-			if err == nil {
-				l.posts = append(l.posts, page.Posts...)
-				l.total = page.Total
-			}
-			l.loading = false
+		page, err := callbacks.List(fetch)
+		if ctx == nil {
+			return
+		}
+		ctx.Post(func() {
+			l.applyPage(generation, page, err, appendPage)
 		})
 		if err != nil && callbacks.Notify != nil {
 			callbacks.Notify("error", "无法读取文章："+err.Error())
 		}
 	}()
+}
+
+// applyPage lands a finished page. Runs on the UI thread through Post.
+func (l *List) applyPage(generation int, page app.PostPage, err error, appendPage bool) {
+	if generation != l.loadGeneration {
+		return
+	}
+	if err == nil {
+		if appendPage {
+			l.posts.Set(append(slices.Clone(l.posts.Peek()), page.Posts...))
+		} else {
+			l.posts.Set(page.Posts)
+			l.applyScrollRestore()
+		}
+		l.total.Set(page.Total)
+	} else {
+		l.preserveScroll = false
+	}
+	l.loading.Set(false)
+	if l.reloadQueued {
+		l.reloadQueued = false
+		l.syncLoad()
+	}
+}
+
+// applyPostUpdate patches one loaded row's read/starred state and keeps the
+// matched total honest under the unread/starred filters, the reactive
+// replacement of the 0.11 PostVersion frame patch. Runs on the UI thread
+// (watch apply).
+func (l *List) applyPostUpdate(post app.PostSummary) {
+	if post.FeedID == 0 && post.GUID == "" {
+		return
+	}
+	posts := l.posts.Peek()
+	index := slices.IndexFunc(posts, func(item app.PostSummary) bool {
+		return item.FeedID == post.FeedID && item.GUID == post.GUID
+	})
+	if index < 0 {
+		return
+	}
+	before := posts[index]
+	if before.Read == post.Read && before.Starred == post.Starred {
+		return
+	}
+	adjusted := slices.Clone(posts)
+	adjusted[index].Read = post.Read
+	adjusted[index].Starred = post.Starred
+	l.posts.Set(adjusted)
+	l.total.Update(func(total int) int {
+		return adjustTotal(l.query.Peek(), before, adjusted[index], total)
+	})
 }
 
 // matchCount returns how many loaded posts still satisfy the active filters.
 // Read or starred state can change in place while the rows stay listed, so
-// len(l.posts) is not a valid page offset under an unread/starred filter.
-func (l *List) matchCount() int {
+// len(posts) is not a valid page offset under an unread/starred filter.
+func matchCount(query app.PostQuery, posts []app.PostSummary) int {
 	count := 0
-	for _, post := range l.posts {
-		if l.matches(post) {
+	for _, post := range posts {
+		if matches(query, post) {
 			count++
 		}
 	}
 	return count
 }
 
+// matchCountOf is the handler-side read of the same count.
+func (l *List) matchCount() int {
+	return matchCount(l.query.Peek(), l.posts.Peek())
+}
+
 // matches reports whether one post satisfies the active unread/starred
 // filters. Search is not part of it: a listed post's title never changes.
-func (l *List) matches(post app.PostSummary) bool {
-	if l.query.UnreadOnly && post.Read {
+func matches(query app.PostQuery, post app.PostSummary) bool {
+	if query.UnreadOnly && post.Read {
 		return false
 	}
-	if l.query.StarredOnly && !post.Starred {
+	if query.StarredOnly && !post.Starred {
 		return false
 	}
 	return true
@@ -1059,15 +1199,16 @@ func (l *List) matches(post app.PostSummary) bool {
 // adjustTotal reconciles the matched total when one listed post flips
 // in or out of the active filters, so the load-more counter stays accurate
 // between page fetches.
-func (l *List) adjustTotal(before, after app.PostSummary) {
-	oldMatch := l.matches(before)
-	newMatch := l.matches(after)
+func adjustTotal(query app.PostQuery, before, after app.PostSummary, total int) int {
+	oldMatch := matches(query, before)
+	newMatch := matches(query, after)
 	switch {
-	case oldMatch && !newMatch && l.total > 0:
-		l.total--
+	case oldMatch && !newMatch && total > 0:
+		total--
 	case !oldMatch && newMatch:
-		l.total++
+		total++
 	}
+	return total
 }
 
 func (l *List) toggleStar(post app.PostSummary) {
@@ -1113,7 +1254,9 @@ func (l *List) markAllRead(feedID int64) {
 		if callbacks.MarkAllRead != nil {
 			callbacks.MarkAllRead(window, feedID)
 		}
-		l.submit(l.reload)
+		if ctx := l.ctx.Load(); ctx != nil {
+			ctx.Post(l.reload)
+		}
 	})
 }
 
@@ -1138,8 +1281,7 @@ func (l *List) requestReload(preserve bool) {
 		}
 	}
 	l.forceReload = true
-	l.loadedVersion = 0
-	l.redraw()
+	l.syncLoad()
 }
 
 // applyScrollRestore re-anchors the viewport after a data-change
@@ -1155,13 +1297,9 @@ func (l *List) applyScrollRestore() {
 	if key == "" {
 		return
 	}
-	found := false
-	for _, post := range l.posts {
-		if postRowKey(post) == key {
-			found = true
-			break
-		}
-	}
+	found := slices.ContainsFunc(l.posts.Peek(), func(post app.PostSummary) bool {
+		return postRowKey(post) == key
+	})
 	if found {
 		if l.pendingScroll == "" {
 			l.pendingScroll = key
@@ -1172,58 +1310,94 @@ func (l *List) applyScrollRestore() {
 }
 
 // scheduleReload arms the one-shot debounce that coalesces bursts of
-// posts.changed events into a single reload.
+// posts.changed events into a single reload. The timer rides the window's
+// clock (Context.After), so it fires on the UI thread and needs no Post.
 func (l *List) scheduleReload() {
-	if l.reloadTimer != nil {
+	if l.reloadCancel != nil {
 		return
 	}
-	l.reloadTimer = time.AfterFunc(reloadDebounce, func() {
-		l.submit(func() {
-			l.reloadTimer = nil
-			l.reloadAfterDataChange()
-		})
+	l.reloadArmed = true
+	l.reloadCancel = ui.Current().After(reloadDebounce, func() {
+		l.reloadCancel = nil
+		l.reloadAfterDataChange()
 	})
 }
 
-// submit runs fn on the main thread that owns the list state and redraws
-// afterwards. With a window it marshals through window.Update; windowless
-// tests queue the update for the next View instead, so state still changes
-// only on the thread that builds frames. A destroyed window drops the update:
-// the list is gone with it.
-func (l *List) submit(fn func()) {
-	l.mu.Lock()
-	window := l.window
-	if window == nil {
-		l.pending = append(l.pending, fn)
-		l.mu.Unlock()
-		return
-	}
-	l.mu.Unlock()
-	if window.IsDestroyed() {
-		return
-	}
-	window.Update(fn)
+func (l *List) setSortOrder() {
+	l.query.Update(func(query app.PostQuery) app.PostQuery {
+		if query.SortOrder == app.SortOrderAscending {
+			query.SortOrder = app.SortOrderDescending
+		} else {
+			query.SortOrder = app.SortOrderAscending
+		}
+		return query
+	})
 }
 
-// flushPending applies queued windowless updates at the start of a frame.
-func (l *List) flushPending() {
-	l.mu.Lock()
-	pending := l.pending
-	l.pending = nil
-	l.mu.Unlock()
-	for _, fn := range pending {
-		fn()
+func (l *List) setUnreadOnly(active bool) {
+	l.query.Update(func(query app.PostQuery) app.PostQuery {
+		query.UnreadOnly = active
+		return query
+	})
+}
+
+func (l *List) setStarredOnly(active bool) {
+	l.query.Update(func(query app.PostQuery) app.PostQuery {
+		query.StarredOnly = active
+		return query
+	})
+}
+
+func (l *List) setSearchOpen(open bool) {
+	l.searchOpen.Set(open)
+	if !open {
+		if l.searchCancel != nil {
+			l.searchCancel()
+			l.searchCancel = nil
+		}
+		l.search.Set("")
+		l.setQuerySearch("")
 	}
 }
 
-// redraw requests a frame rebuild when the window still exists.
-func (l *List) redraw() {
-	l.mu.Lock()
-	invalidate := l.invalidate
-	l.mu.Unlock()
-	if invalidate != nil {
-		invalidate()
+func (l *List) setSearchScope(scope int) {
+	l.searchScope.Set(scope)
+	value := app.SearchScopeTitle
+	if scope == 1 {
+		value = app.SearchScopeFulltext
 	}
+	l.query.Update(func(query app.PostQuery) app.PostQuery {
+		query.SearchScope = value
+		return query
+	})
+}
+
+// setSearch debounces the typed draft onto the reactive query: a cleared
+// input applies at once, anything else lands after the delay through the
+// window's clock.
+func (l *List) setSearch(value string) {
+	if l.searchCancel != nil {
+		l.searchCancel()
+		l.searchCancel = nil
+	}
+	query := strings.TrimSpace(value)
+	if query == "" {
+		l.search.Set(query)
+		l.setQuerySearch(query)
+		return
+	}
+	l.searchCancel = ui.Current().After(searchDelay, func() {
+		l.searchCancel = nil
+		l.search.Set(query)
+		l.setQuerySearch(query)
+	})
+}
+
+func (l *List) setQuerySearch(value string) {
+	l.query.Update(func(query app.PostQuery) app.PostQuery {
+		query.Search = value
+		return query
+	})
 }
 
 func (l *List) runAsync(operation func()) {
@@ -1231,6 +1405,12 @@ func (l *List) runAsync(operation func()) {
 		return
 	}
 	go operation()
+}
+
+// scaledBind keeps a 0.11-design size following the theme's text scale: the
+// list's chrome scales with the interface font size, as the webview's did.
+func (l *List) scaledBind(theme func() *ui.Theme, size float32) func() float32 {
+	return func() float32 { return l.scaled(theme(), size) }
 }
 
 func (l *List) scaled(theme *ui.Theme, size float32) float32 {
@@ -1248,19 +1428,32 @@ func postRowKey(post app.PostSummary) string {
 	return "post-" + formatPostID(post.FeedID) + "-" + post.GUID
 }
 
-// feedTitle resolves the subscription title behind a post. Aggregate rows
-// show it in the meta line so a mixed stream stays attributable; single-feed
-// rows omit it because the header already names the source.
-func feedTitle(feeds []app.Feed, id int64) string {
-	for _, feed := range feeds {
-		if feed.ID == id {
-			return feed.Title
+// headerTitle names the list header after the tag or feed the reader
+// selected.
+func headerTitle(snapshot *app.Snapshot) string {
+	title := "聚合源"
+	if snapshot.CurrentTagID != 0 {
+		title = "标签"
+		for _, tag := range snapshot.Tags {
+			if tag.ID == snapshot.CurrentTagID {
+				title = tag.Name
+				break
+			}
+		}
+	} else {
+		for _, feed := range snapshot.Feeds {
+			if feed.ID == snapshot.CurrentFeedID {
+				title = feed.Title
+				break
+			}
 		}
 	}
-	return ""
+	return title
 }
 
-func currentUnread(snapshot app.Snapshot) int {
+// currentUnread counts the selected view's unread articles for the header
+// badge.
+func currentUnread(snapshot *app.Snapshot) int {
 	if snapshot.CurrentTagID != 0 {
 		return snapshot.TagUnreads[snapshot.CurrentTagID]
 	}
@@ -1273,6 +1466,31 @@ func currentUnread(snapshot app.Snapshot) int {
 		}
 	}
 	return 0
+}
+
+// feedTitle resolves the subscription title behind a post. Aggregate rows
+// show it in the meta line so a mixed stream stays attributable; single-feed
+// rows omit it because the header already names the source.
+func feedTitle(feeds []app.Feed, id int64) string {
+	for _, feed := range feeds {
+		if feed.ID == id {
+			return feed.Title
+		}
+	}
+	return ""
+}
+
+// postsSummariesEqual compares loaded pages for the posts signal, so a
+// patch or a reload that lands the same rows wakes nothing.
+func postsSummariesEqual(a, b []app.PostSummary) bool {
+	return slices.EqualFunc(a, b, postsEqual)
+}
+
+func postsEqual(a, b app.PostSummary) bool {
+	return a.FeedID == b.FeedID && a.GUID == b.GUID && a.Title == b.Title && a.URL == b.URL &&
+		a.Author == b.Author && a.Summary == b.Summary && a.Image == b.Image &&
+		a.WordCount == b.WordCount && a.PublishedAt.Equal(b.PublishedAt) && a.FetchedAt.Equal(b.FetchedAt) &&
+		a.Read == b.Read && a.Starred == b.Starred && slices.Equal(a.Tags, b.Tags)
 }
 
 func formatPostID(id int64) string {
