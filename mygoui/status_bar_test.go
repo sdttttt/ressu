@@ -9,14 +9,24 @@ import (
 	"github.com/sdttttt/ressu/core/app"
 )
 
+// snapshotStore wires the model into a snapshot store the way bridge.go
+// does, so every model change lands in the store and the next Frame
+// re-derives what the bar shows.
+func testSnapshotStore(model *app.Model) *ui.Store[app.Snapshot] {
+	state := ui.NewStore(model.Snapshot())
+	model.SetChanged(func() { state.Set(model.Snapshot()) })
+	return state
+}
+
 func TestStatusBarVersionOpensAbout(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
 	opened := false
-	status := NewStatusBar(model, func() {
+	status := NewStatusBar(func() {
 		opened = true
 	})
 
-	tester := ui.NewTester(status.View, 640, 60)
+	tester := ui.NewTester(func() { status.View(testSnapshotStore(model)) }, 640, 60)
+	tester.Frame()
 	if err := tester.Click("v26.11.8"); err != nil {
 		t.Fatal(err)
 	}
@@ -28,9 +38,9 @@ func TestStatusBarVersionOpensAbout(t *testing.T) {
 func TestStatusBarShowsBackgroundTask(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
 	model.SetTask(app.Task{Key: "import", Label: "导入订阅源", Done: 1, Total: 3})
-	status := NewStatusBar(model, nil)
+	status := NewStatusBar(nil)
 
-	tester := ui.NewTester(status.View, 640, 60)
+	tester := ui.NewTester(func() { status.View(testSnapshotStore(model)) }, 640, 60)
 	tester.Frame()
 
 	if !tester.HasText("导入订阅源") || !tester.HasText("1/3") {
@@ -49,9 +59,9 @@ func TestStatusBarHidesFinishedTask(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
 	model.SetTask(app.Task{Key: "import", Label: "导入订阅源", Done: 3, Total: 3})
 	model.ClearTask()
-	status := NewStatusBar(model, nil)
+	status := NewStatusBar(nil)
 
-	tester := ui.NewTester(status.View, 640, 60)
+	tester := ui.NewTester(func() { status.View(testSnapshotStore(model)) }, 640, 60)
 	tester.Frame()
 
 	if tester.HasText("导入订阅源") {
@@ -65,9 +75,9 @@ func TestStatusBarHidesFinishedTask(t *testing.T) {
 func TestStatusBarShowsIndeterminateTask(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
 	model.SetTask(app.Task{Key: "extract", Label: "提取全文"})
-	status := NewStatusBar(model, nil)
+	status := NewStatusBar(nil)
 
-	tester := ui.NewTester(status.View, 640, 60)
+	tester := ui.NewTester(func() { status.View(testSnapshotStore(model)) }, 640, 60)
 	tester.Frame()
 
 	if !tester.HasText("提取全文") {
@@ -88,9 +98,9 @@ func TestStatusBarShowsIndeterminateTask(t *testing.T) {
 func TestStatusBarShowsOnlyOneProgressIndicatorForRefresh(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
 	model.SetTask(app.Task{Key: app.SyncTaskKey, Label: "刷新订阅源", Done: 1, Total: 4})
-	status := NewStatusBar(model, nil)
+	status := NewStatusBar(nil)
 
-	tester := ui.NewTester(status.View, 640, 60)
+	tester := ui.NewTester(func() { status.View(testSnapshotStore(model)) }, 640, 60)
 	tester.Frame()
 
 	if !tester.HasText("刷新订阅源") || !tester.HasText("1/4") {
@@ -114,7 +124,15 @@ func TestStatusBarShowsOnlyOneProgressIndicatorForRefresh(t *testing.T) {
 
 func TestStatusBarShowsFeedErrorBesideLastRefresh(t *testing.T) {
 	model := app.NewStatusModel("26.11.8")
-	fetched := time.Now().Add(-2 * time.Hour)
+	status := NewStatusBar(nil)
+
+	tester := ui.NewTester(func() { status.View(testSnapshotStore(model)) }, 640, 60)
+	tester.Frame()
+	// The bar reads the tester's clock, so the fetched-at time moves with
+	// it: a system-clock time would sit some fifty-odd years away from it.
+	// Truncating to the minute keeps the frame steps of the clock (16 ms
+	// each) from nudging the difference below the 2-hour boundary.
+	fetched := tester.Now().Add(-2 * time.Hour).Truncate(time.Minute)
 	model.SetFeeds(app.StatusFeedsSnapshot{
 		Feeds: []app.Feed{{
 			ID:            1,
@@ -125,9 +143,6 @@ func TestStatusBarShowsFeedErrorBesideLastRefresh(t *testing.T) {
 		}},
 	})
 	model.SetCurrentFeed(1)
-	status := NewStatusBar(model, nil)
-
-	tester := ui.NewTester(status.View, 640, 60)
 	tester.Frame()
 
 	for _, text := range []string{"刷新失败:the server answered 404 Not Found", "上次刷新 2 小时前"} {

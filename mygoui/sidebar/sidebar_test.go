@@ -10,6 +10,15 @@ import (
 	"github.com/sdttttt/ressu/core/app"
 )
 
+// snapshotStore wires the model into a snapshot store the way the app's
+// bridge (mygoui/bridge.go) does, so every model change lands in the store
+// on its way to the views, and the next Frame re-derives what they show.
+func snapshotStore(model *app.Model) *ui.Store[app.Snapshot] {
+	state := ui.NewStore(model.Snapshot())
+	model.SetChanged(func() { state.Set(model.Snapshot()) })
+	return state
+}
+
 func TestSidebarShowsSubscriptionActions(t *testing.T) {
 	model := app.NewStatusModel("")
 	model.SetFeeds(app.StatusFeedsSnapshot{
@@ -21,8 +30,9 @@ func TestSidebarShowsSubscriptionActions(t *testing.T) {
 			return app.Icon{}, app.ErrNotFound
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 
 	for _, text := range []string{"订阅源", "测试源"} {
@@ -68,8 +78,9 @@ func TestSidebarClicksToggleSelectedFeed(t *testing.T) {
 			selections <- feedID
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 	if err := tester.Click("测试源"); err != nil {
 		t.Fatalf("click feed: %v", err)
@@ -111,9 +122,10 @@ func TestSidebarTabSwitcherSwitchesPanes(t *testing.T) {
 		},
 		SetTab: func(tab string) { tabs <- tab },
 	})
-	sidebar.search = "过滤词"
+	sidebar.search.Set("过滤词")
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 
 	if got := model.Snapshot().SidebarTab; got != app.SidebarTabFeeds {
@@ -127,8 +139,8 @@ func TestSidebarTabSwitcherSwitchesPanes(t *testing.T) {
 	if got := model.Snapshot().SidebarTab; got != app.SidebarTabTags {
 		t.Errorf("tab after the click = %q, want %q", got, app.SidebarTabTags)
 	}
-	if sidebar.search != "" {
-		t.Errorf("search after switching = %q, want it cleared", sidebar.search)
+	if got := sidebar.search.Peek(); got != "" {
+		t.Errorf("search after switching = %q, want it cleared", got)
 	}
 	select {
 	case got := <-tabs:
@@ -214,8 +226,9 @@ func TestSidebarClicksSelectTags(t *testing.T) {
 		},
 		SelectTag: func(tagID int64) { selections <- tagID },
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 
 	if err := tester.Click("甲标签"); err != nil {
@@ -264,8 +277,9 @@ func TestSidebarClicksAllPostsRow(t *testing.T) {
 		},
 		SelectTag: func(tagID int64) { selections <- tagID },
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 
 	if err := tester.Click("全部文章"); err != nil {
@@ -298,7 +312,8 @@ func TestSidebarKeyboardMovesSelection(t *testing.T) {
 	})
 	model.SetCurrentFeed(1)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	state := snapshotStore(model)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 	if err := tester.Click("源二"); err != nil {
 		t.Fatalf("click second feed: %v", err)
@@ -351,8 +366,9 @@ func TestSidebarDragReordersFeeds(t *testing.T) {
 			moves <- move{draggedID, to}
 		},
 	})
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 	one, ok := tester.Find("源一")
 	if !ok {
@@ -364,15 +380,15 @@ func TestSidebarDragReordersFeeds(t *testing.T) {
 	if !ok {
 		t.Fatal("the after-drop zone of the third feed is missing")
 	}
-	startX, startY := one.X+one.W/2, one.Y+one.H/2
-	targetX, targetY := afterThree.X+afterThree.W/2, afterThree.Y+afterThree.H/2
+	start := ui.Point{X: one.X + one.W/2, Y: one.Y + one.H/2}
+	target := ui.Point{X: afterThree.X + afterThree.W/2, Y: afterThree.Y + afterThree.H/2}
 
-	tester.Press(startX, startY)
+	tester.PressButton(start, 0, 1)
 	for k := 1; k <= 4; k++ {
 		f := float32(k) / 4
-		tester.Move(startX+(targetX-startX)*f, startY+(targetY-startY)*f)
+		tester.MoveTo(ui.Point{X: start.X + (target.X-start.X)*f, Y: start.Y + (target.Y-start.Y)*f})
 	}
-	tester.Release(targetX, targetY)
+	tester.ReleaseButton(target, 0)
 
 	select {
 	case got := <-moves:
@@ -399,9 +415,10 @@ func TestSidebarDisablesDragWhileFiltering(t *testing.T) {
 		},
 		Move: func(int64, int) { moved <- struct{}{} },
 	})
-	sidebar.search = "源一"
+	sidebar.search.Set("源一")
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 	one, ok := tester.Find("源一")
 	if !ok {
@@ -412,9 +429,11 @@ func TestSidebarDisablesDragWhileFiltering(t *testing.T) {
 	}
 
 	two, _ := tester.Find("源二")
-	tester.Press(one.X+one.W/2, one.Y+one.H/2)
-	tester.Move(two.X+two.W/2, two.Y+two.H/2)
-	tester.Release(two.X+two.W/2, two.Y+two.H/2)
+	from := ui.Point{X: one.X + one.W/2, Y: one.Y + one.H/2}
+	to := ui.Point{X: two.X + two.W/2, Y: two.Y + two.H/2}
+	tester.PressButton(from, 0, 1)
+	tester.MoveTo(to)
+	tester.ReleaseButton(to, 0)
 
 	select {
 	case <-moved:

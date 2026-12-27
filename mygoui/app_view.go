@@ -12,6 +12,7 @@ import (
 	apppostheader "github.com/sdttttt/ressu/mygoui/postheader"
 	apppostlist "github.com/sdttttt/ressu/mygoui/postlist"
 	appsidebar "github.com/sdttttt/ressu/mygoui/sidebar"
+	guitheme "github.com/sdttttt/ressu/mygoui/theme"
 )
 
 // AppView places the reader page above the native status bar.
@@ -60,7 +61,7 @@ func NewAppView(
 		sidebarPct:    ui.NewSignal(snapshot.SidebarPercent),
 		listPct:       ui.NewSignal(snapshot.ListPercent),
 		page:          ui.NewSignal[ui.NativeWebView](nil),
-		status:        NewStatusBar(statusModel, onAbout),
+		status:        NewStatusBar(onAbout),
 		notifications: notifications,
 		confirmations: confirmations,
 		help:          help,
@@ -101,6 +102,19 @@ func (a *AppView) View() {
 	}
 	collapsed := a.state.Select(func(s *app.Snapshot) bool { return s.SidebarCollapsed })
 	docked := func() bool { return a.sidebar != nil && !collapsed.Get() }
+	// The docked pane's theme follows the snapshot's appearance through a
+	// function, so a theme or text-size change relays into the sidebar
+	// without remounting it (Themed re-resolves the theme on its change).
+	appearance := a.state.Select(func(s *app.Snapshot) guitheme.Appearance {
+		return guitheme.Appearance{Theme: s.Theme, FontSize: s.FontSize, FontFamily: s.UIFontFamily}
+	})
+	sidebarTheme := func() *ui.Theme {
+		if a.sidebar == nil {
+			return nil
+		}
+		ap := appearance.Get()
+		return appsidebar.Theme(ap.Theme, ap.FontSize, ap.FontFamily)
+	}
 	// drawReaderPane mounts the reader page once it exists, and takes it
 	// down again while the lifecycle holds it dropped. The Dynamic re-runs
 	// when the page signal changes — a plain if in the view body would read
@@ -139,18 +153,18 @@ func (a *AppView) View() {
 		// the other side down and mounts it anew, which the surface views
 		// are written to survive (they run once per mount, never per frame).
 		ui.Show(docked, func() {
-			ui.Themed(a.sidebar.Theme()).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.Themed(sidebarTheme).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.SplitPercent(a.sidebarPct, func() {
-					a.sidebar.View()
+					a.sidebar.View(a.state)
 				}, drawContent).Style(s.Width(s.Fill), s.Height(s.Fill))
 			})
 		}, func() {
 			drawContent()
 			if a.sidebar != nil {
-				a.sidebar.DrawOverlay()
+				a.sidebar.DrawOverlay(a.state)
 			}
 		})
-		a.status.View()
+		a.status.View(a.state)
 	})
 	a.installShortcuts()
 	if a.notifications != nil {

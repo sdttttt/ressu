@@ -22,7 +22,8 @@ func TestSidebarTagsEmptyStateShowsHintOnly(t *testing.T) {
 		},
 	})
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	state := snapshotStore(model)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 
 	// With no tag at all the pane collapses to the empty-state hint: the
@@ -53,9 +54,10 @@ func TestSidebarTagFilterEmptyStateKeepsAllPostsRow(t *testing.T) {
 			return app.Icon{}, app.ErrNotFound
 		},
 	})
-	sidebar.search = "不匹配的词"
+	sidebar.search.Set("不匹配的词")
+	state := snapshotStore(model)
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 
 	// A filter that hides every tag keeps the all-posts row, beside a
@@ -89,7 +91,8 @@ func TestSidebarFeedsPaneShowsEveryRow(t *testing.T) {
 		},
 	})
 
-	tester := ui.NewTester(sidebar.View, 280, 520)
+	state := snapshotStore(model)
+	tester := ui.NewTester(func() { sidebar.View(state) }, 280, 520)
 	tester.Frame()
 
 	// The feeds pane lists every subscription and no all-posts row; the

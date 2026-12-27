@@ -14,125 +14,179 @@ import (
 
 // StatusBar draws the reader's bottom status bar with MyGO native UI.
 type StatusBar struct {
-	model   *app.Model
 	onAbout func()
 }
 
-// NewStatusBar draws the state kept by model.
-func NewStatusBar(model *app.Model, onAbout func()) *StatusBar {
-	return &StatusBar{model: model, onAbout: onAbout}
+// NewStatusBar draws the state the window reads from the snapshot store
+// (see bridge.go). Clicking the version opens the About window through
+// onAbout, when it is not nil.
+func NewStatusBar(onAbout func()) *StatusBar {
+	return &StatusBar{onAbout: onAbout}
 }
 
-// View builds one frame of the status bar.
-func (b *StatusBar) View() {
-	snapshot := b.model.Snapshot()
-	theme := guitheme.New(guitheme.Appearance{Theme: snapshot.Theme, FontSize: snapshot.FontSize, FontFamily: snapshot.UIFontFamily})
-	fontScale := guitheme.FontScale(snapshot.FontSize)
-	height := guitheme.StatusBarContentHeight * fontScale
-	// progressWidth keeps the task's progress bar compact enough for a
-	// row that also shows its label and done/total count.
-	progressWidth := 96 * fontScale
-	spacing := 12 * fontScale
-	gap := 8 * fontScale
+// feedRefresh is the current feed's refresh state as the bar shows it: a
+// failure beside the fetched-at time. Selecting it as a plain value
+// instead of the snapshot's *store.Feed pointer keeps a republished feed
+// list from waking these bindings unless the shown state itself moved.
+type feedRefresh struct {
+	lastError string
+	fetchedAt time.Time // zero when the feed has never fetched
+}
+
+// taskDisplay is the running task as the bar shows it. The zero struct
+// means no task runs and the bar keeps its steady layout.
+type taskDisplay struct {
+	running  bool
+	label    string
+	progress float64
+	count    string // the done/total text, empty for an indeterminate task
+}
+
+// taskDisplayOf maps a snapshot task onto what the bar binds. A task
+// without a total maps to a negative progress, which asks the bar for its
+// animated indeterminate mode.
+func taskDisplayOf(task *app.Task) taskDisplay {
+	if task == nil {
+		return taskDisplay{}
+	}
+	d := taskDisplay{running: true, label: task.Label}
+	if task.Total > 0 {
+		d.progress = float64(task.Done) / float64(task.Total)
+		d.count = fmt.Sprintf("%d/%d", task.Done, task.Total)
+	} else {
+		d.progress = -1
+	}
+	return d
+}
+
+// View binds the status bar to the snapshot store. Every displayed value
+// is a Select over the store, so a republished snapshot wakes only the
+// bindings whose slice of it moved; bridge.go is the publishing side.
+func (b *StatusBar) View(st *ui.Store[app.Snapshot]) {
+	c := ui.Current()
+	appearance := st.Select(func(s *app.Snapshot) guitheme.Appearance {
+		return guitheme.Appearance{Theme: s.Theme, FontSize: s.FontSize, FontFamily: s.UIFontFamily}
+	})
+	theme := func() *ui.Theme { return guitheme.New(appearance.Get()) }
+	fontScale := func() float32 { return guitheme.FontScale(appearance.Get().FontSize) }
+	height := func() float32 { return guitheme.StatusBarContentHeight * fontScale() }
+	feedCount := st.Select(func(s *app.Snapshot) int { return s.FeedCount })
+	unread := st.Select(func(s *app.Snapshot) int { return s.Unread })
+	task := st.Select(func(s *app.Snapshot) taskDisplay { return taskDisplayOf(s.Task) })
+	refresh := st.Select(func(s *app.Snapshot) feedRefresh {
+		f := s.CurrentFeed
+		if f == nil {
+			return feedRefresh{}
+		}
+		r := feedRefresh{lastError: f.LastError}
+		if f.LastFetchedAt != nil {
+			r.fetchedAt = *f.LastFetchedAt
+		}
+		return r
+	})
+	version := st.Select(func(s *app.Snapshot) string { return s.Version })
+
+	// nowAt is the bar's clock for the relative fetched-at text: the 0.11
+	// bar asked for a repaint at the next whole minute, so here the clock
+	// steps forward at every whole minute (scheduleRelativeTick keeps the
+	// chain going) and the text binding below re-derives itself. The timer
+	// stops when this mount of the bar goes away.
+	nowAt := ui.NewSignal(c.Now())
+	var stopRelativeTick func()
+	scheduleRelativeTick(c, nowAt, &stopRelativeTick)
+	ui.OnCleanup(func() {
+		if stopRelativeTick != nil {
+			stopRelativeTick()
+		}
+	})
 
 	ui.Column().Style(s.NoShrink(true)).Children(func() {
-		// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(theme.Border))
-		// TODO(mygo 1.0): .Height(height) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(func() s.Color { return theme().Border }))
 		ui.Themed(theme).Style(s.Height(height), s.NoShrink(true)).Children(func() {
-			// TODO(mygo 1.0): .Height(height) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Padding(spacing) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Gap(gap) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Style(s.Height(height), s.Padding(0, spacing), s.Gap(gap), s.Align(s.Center)).
+			// progressWidth keeps the task's progress bar compact enough
+			// for a row that also shows its label and done/total count.
+			progressWidth := func() float32 { return 96 * fontScale() }
+			spacing := func() float32 { return 12 * fontScale() }
+			gap := func() float32 { return 8 * fontScale() }
+			ui.Row().Style(s.Height(height), s.PaddingX(spacing), s.PaddingY(0), s.Gap(gap), s.Align(s.Center)).
 				Role(ui.RoleStatus).Label("应用状态").Children(func() {
-				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Textf("%d 订阅源", snapshot.FeedCount).
-					Style(s.TextColor(theme.TextMuted), s.FontFeatures("tnum"))
+				ui.Textf("%d 订阅源", feedCount).
+					Style(s.TextColor(func() s.Color { return theme().TextMuted }), s.FontFeatures("tnum"))
 				divider(theme, fontScale)
-				// TODO(mygo 1.0): .Background(theme.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .TextColor(theme.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Badge(fmt.Sprintf("%d 未读", snapshot.Unread)).
-					Style(s.Background(theme.Surface), s.TextColor(theme.Text))
+				ui.Badge(func() string { return fmt.Sprintf("%d 未读", unread.Get()) }).
+					Style(s.Background(func() s.Color { return theme().Surface }), s.TextColor(func() s.Color { return theme().Text }))
 
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if snapshot.Task != nil {
+				ui.Show(func() bool { return task.Get().running }, func() {
 					divider(theme, fontScale)
-					// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Textf("%s", snapshot.Task.Label).
-						Style(s.TextColor(theme.TextMuted), s.MinWidth(0), s.SingleLine(true))
+					ui.Text(func() string { return task.Get().label }).
+						Style(s.TextColor(func() s.Color { return theme().TextMuted }), s.MinWidth(0), s.SingleLine(true))
 					// A negative value asks the bar for its animated
 					// indeterminate mode when the task has no total.
-					// TODO(mygo 1.0): .Width(progressWidth) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.ProgressBar(taskProgressValue(snapshot.Task)).
-						Label(snapshot.Task.Label).Style(s.Width(progressWidth), s.NoShrink(true))
-					if snapshot.Task.Total > 0 {
-						// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						ui.Textf("%d/%d", snapshot.Task.Done, snapshot.Task.Total).
-							Style(s.TextColor(theme.TextMuted), s.FontFeatures("tnum"), s.MinWidth(0), s.SingleLine(true))
-					}
-				}
+					ui.ProgressBar(func() float64 { return task.Get().progress }).
+						Label(func() string { return task.Get().label }).
+						Style(s.Width(progressWidth), s.NoShrink(true))
+					ui.Show(func() bool { return task.Get().count != "" }, func() {
+						ui.Text(func() string { return task.Get().count }).
+							Style(s.TextColor(func() s.Color { return theme().TextMuted }), s.FontFeatures("tnum"), s.MinWidth(0), s.SingleLine(true))
+					})
+				})
 
 				ui.Row().Style(s.Grow(1))
 
-				feed := snapshot.CurrentFeed
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if feed != nil && feed.LastError != "" {
-					// TODO(mygo 1.0): .TextColor(theme.Danger) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Textf("刷新失败:%s", feed.LastError).Style(s.TextColor(theme.Danger), s.MinWidth(0), s.SingleLine(true)).Tooltip(feed.LastError)
-				}
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if feed != nil && feed.LastFetchedAt != nil {
-					if feed.LastError != "" {
+				ui.Show(func() bool { return refresh.Get().lastError != "" }, func() {
+					ui.Text(func() string { return "刷新失败:" + refresh.Get().lastError }).
+						Style(s.TextColor(func() s.Color { return theme().Danger }), s.MinWidth(0), s.SingleLine(true)).
+						Tooltip(func() string { return refresh.Get().lastError })
+				})
+				ui.Show(func() bool { return !refresh.Get().fetchedAt.IsZero() }, func() {
+					ui.Show(func() bool { return refresh.Get().lastError != "" }, func() {
 						divider(theme, fontScale)
-					}
-					fetched := *feed.LastFetchedAt
-					// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Textf("上次刷新 %s", relativeTime(snapshot.RelativeStart, fetched)).
-						Style(s.TextColor(theme.TextMuted), s.FontFeatures("tnum"), s.SingleLine(true))
-					scheduleRelativeRefresh(snapshot.RelativeStart)
-				}
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if snapshot.Version != "" {
-					if feed != nil && (feed.LastError != "" || feed.LastFetchedAt != nil) {
+					})
+					ui.Text(func() string {
+						return "上次刷新 " + relativeTime(nowAt.Get(), refresh.Get().fetchedAt)
+					}).Style(s.TextColor(func() s.Color { return theme().TextMuted }), s.FontFeatures("tnum"), s.SingleLine(true))
+				})
+
+				ui.Show(func() bool { return version.Get() != "" }, func() {
+					ui.Show(func() bool {
+						r := refresh.Get()
+						return r.lastError != "" || !r.fetchedAt.IsZero()
+					}, func() {
 						divider(theme, fontScale)
-					}
-					// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					version := ui.Textf("v%s", snapshot.Version).
-						Style(s.TextColor(theme.TextMuted), s.FontFeatures("tnum"))
+					})
+					ver := ui.Textf("v%s", version).
+						Style(s.TextColor(func() s.Color { return theme().TextMuted }), s.FontFeatures("tnum"))
 					if b.onAbout != nil {
-						version.Style(s.Cursor(s.CursorPointer)).
+						ver.Style(s.Cursor(s.CursorPointer)).
 							Tooltip("关于 Ressu").Focusable().OnClick(b.onAbout)
 					}
-				}
+				})
 			})
 		})
 	})
 }
 
-// taskProgressValue maps a task onto the progress bar's value: the
-// done/total ratio when the total is known, and a negative value (the
-// bar's indeterminate mode) when it is not.
-func taskProgressValue(task *app.Task) float64 {
-	if task.Total <= 0 {
-		return -1
-	}
-	return float64(task.Done) / float64(task.Total)
-}
-
-func divider(theme *ui.Theme, fontScale float32) {
-	// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(s.Width(1), s.Height(14*fontScale), s.NoShrink(true), s.Background(theme.Border)).
-		Role(ui.RoleSeparator).Label("分隔线")
-}
-
-func scheduleRelativeRefresh(now time.Time) {
-	c := ui.Current()
+// scheduleRelativeTick steps the bar's clock forward at every whole
+// minute, which re-runs the binding that derives the relative fetched-at
+// text even while no event republishes the snapshot. The 0.11 bar asked
+// for a repaint at the same cadence. The cancel of the timer currently
+// scheduled lands in cancelSlot, so the caller can stop the chain when
+// the bar's mount goes away.
+func scheduleRelativeTick(c *ui.Context, nowAt *ui.Signal[time.Time], cancelSlot *func()) {
+	now := c.Now()
 	next := now.Truncate(time.Minute).Add(time.Minute)
-	// TODO(mygo1.0 S2): the old frame request redrew the relative time; the
-	// view runs once in 1.0, so the fetched-at text must become a signal for
-	// this timer to change anything visible.
-	c.After(next.Sub(now)+10*time.Millisecond, func() {})
+	// The 10ms spare keeps the tick just past the boundary the truncation
+	// rounds to, as the 0.11 scheduling did.
+	*cancelSlot = c.After(next.Sub(now)+10*time.Millisecond, func() {
+		nowAt.Set(c.Now())
+		scheduleRelativeTick(c, nowAt, cancelSlot)
+	})
+}
+
+func divider(theme func() *ui.Theme, fontScale func() float32) {
+	ui.Box().Style(s.Width(1), s.Height(func() float32 { return 14 * fontScale() }), s.NoShrink(true),
+		s.Background(func() s.Color { return theme().Border })).
+		Role(ui.RoleSeparator).Label("分隔线")
 }
 
 func relativeTime(now, fetched time.Time) string {
