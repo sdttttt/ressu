@@ -1,7 +1,7 @@
 package dialog
 
 import (
-	"sync/atomic"
+	"sync"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -26,15 +26,14 @@ var helpShortcuts = []helpShortcut{
 	{key: "Cmd/Ctrl+/", description: "在任意位置显示快捷键帮助"},
 }
 
-// Help renders the native keyboard shortcut modal.
+// Help renders the native keyboard shortcut modal. The open signal drives
+// ui.Dialog: Show sets it from any goroutine through the attached window,
+// and Escape or a press outside clears it through the overlay itself, so
+// no extra visibility mirror is kept.
 type Help struct {
-	// open backs ui.Dialog in 1.0; the overlay closes itself by setting it
-	// to false on Escape or an outside press. TODO(mygo 1.0 S2): keep the
-	// requested/visible mirror in signals instead of atomics.
-	open       ui.Signal[bool]
-	requested  atomic.Bool
-	visible    atomic.Bool
+	mu         sync.Mutex
 	window     *mygo.Window
+	open       ui.Signal[bool]
 	appearance func() guitheme.Appearance
 }
 
@@ -46,38 +45,50 @@ func NewHelp(appearance func() guitheme.Appearance) *Help {
 // Attach connects the modal to the window that renders it.
 func (h *Help) Attach(window *mygo.Window) {
 	if h != nil {
+		h.mu.Lock()
 		h.window = window
+		h.mu.Unlock()
 	}
 }
 
 // Show opens the keyboard shortcut modal.
 func (h *Help) Show() {
-	if h != nil {
-		h.requested.Store(true)
-		h.visible.Store(true)
-		h.invalidate()
+	if h == nil {
+		return
 	}
+	h.dispatch(func() { h.open.Set(true) })
+}
+
+// dispatch runs fn on the UI thread: through the attached window when one
+// exists, directly otherwise — tests, and callers arriving after the window
+// went away, where a stale signal write is harmless.
+func (h *Help) dispatch(fn func()) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	window := h.window
+	h.mu.Unlock()
+	if window != nil && !window.IsDestroyed() {
+		window.Update(fn)
+		return
+	}
+	fn()
 }
 
 // Visible reports whether the keyboard shortcut modal is open.
 func (h *Help) Visible() bool {
-	return h != nil && h.visible.Load()
+	return h != nil && h.open.Peek()
 }
 
-// Draw renders the help modal when it is open.
+// Draw declares the keyboard shortcut modal inside the window's view. The
+// Dialog mounts and unmounts its content as the open signal moves, and the
+// overlay closes it on Escape or a press outside.
 func (h *Help) Draw() {
 	if h == nil {
 		return
 	}
-	if h.requested.Swap(false) {
-		h.open.Set(true)
-		h.visible.Store(true)
-	}
-	if !h.open.Peek() {
-		return
-	}
-
-	theme := guitheme.New(h.appearance())
+	theme := func() *ui.Theme { return guitheme.New(h.appearance()) }
 	ui.Themed(theme).Children(func() {
 		ui.Dialog(&h.open, func(panel ui.Element) {
 			panel.Label("快捷键")
@@ -89,28 +100,19 @@ func (h *Help) Draw() {
 				}
 			})
 		})
-		// TODO(mygo 1.0 S2): Dismissed() is gone; the overlay closes by its open
-		// signal, so h.visible no longer follows Escape/outside presses here.
 	})
 }
 
-func (h *Help) invalidate() {
-	if h.window != nil && !h.window.IsDestroyed() {
-		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
-		h.window.Invalidate()
-	}
-}
-
 // drawHelpShortcut renders one keyboard action row.
-func drawHelpShortcut(theme *ui.Theme, shortcut helpShortcut) {
+func drawHelpShortcut(theme func() *ui.Theme, shortcut helpShortcut) {
 	ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-		// TODO(mygo 1.0): .Background(theme.SurfaceHover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Border(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.MinWidth(54), s.Padding(4, 8), s.Radius(6), s.Background(theme.SurfaceHover), s.BorderWidth(1), s.BorderColor(theme.Border), s.Align(s.Center)).Children(func() {
-			ui.Text(shortcut.key).Style(s.SingleLine(true))
-		})
-		// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.MinWidth(54), s.Padding(4, 8), s.Radius(6), s.Align(s.Center),
+			s.Background(func() s.Color { return theme().SurfaceHover }),
+			s.BorderWidth(1), s.BorderColor(func() s.Color { return theme().Border })).
+			Children(func() {
+				ui.Text(shortcut.key).Style(s.SingleLine(true))
+			})
 		ui.Text(shortcut.description).
-			Style(s.Grow(1), s.TextColor(theme.TextMuted))
+			Style(s.Grow(1), s.TextColor(func() s.Color { return theme().TextMuted }))
 	})
 }

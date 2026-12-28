@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -91,8 +92,11 @@ func TestImageViewerOffersCopyContextMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tester := ui.NewTester(func() { imageViewerView(&content, nil) }, 2, 1)
-	tester.RightClickAt(1, 0.5)
+	// viewerRef stays nil until appwindow.New returns, so the menu builds
+	// with a nil window and only the menu contents are asserted here.
+	var viewer *mygo.Window
+	tester := ui.NewTester(func() { imageViewerView(&content, &viewer) }, 2, 1)
+	tester.RightClickAt(ui.Point{X: 1, Y: 0.5})
 	if got := tester.Menu(); !slices.Equal(got, []string{"复制图片", "下载图片"}) {
 		t.Fatalf("image viewer context menu = %q; want [复制图片 下载图片]", got)
 	}

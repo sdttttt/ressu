@@ -141,7 +141,7 @@ func (a *AppView) View() {
 			}, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 					if a.postHeader != nil {
-						a.postHeader.View()
+						a.postHeader.View(a.state)
 					}
 					drawReaderPane()
 				})

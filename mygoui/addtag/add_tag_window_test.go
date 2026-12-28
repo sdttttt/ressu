@@ -25,12 +25,9 @@ func stubCallbacks(prefs app.Prefs) Callbacks {
 
 func TestAddTagViewRendersPrefilledDraft(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addTagView{
-		callbacks: stubCallbacks(prefs),
-		prefs:     prefs,
-		attached:  true,
-		postRef:   app.PostRef{FeedID: 3, GUID: "g"},
-	}
+	view := newAddTagView(stubCallbacks(prefs), prefs)
+	view.attached = true
+	view.postRef = app.PostRef{FeedID: 3, GUID: "g"}
 	view.applyDraft("机器学习", "机器学习", view.postRef, true)
 
 	tester := renderAddTag(t, view)
@@ -49,7 +46,7 @@ func TestAddTagViewRendersPrefilledDraft(t *testing.T) {
 
 func TestAddTagViewRendersBlankDraft(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addTagView{callbacks: stubCallbacks(prefs), prefs: prefs}
+	view := newAddTagView(stubCallbacks(prefs), prefs)
 
 	tester := renderAddTag(t, view)
 	// TextInput values and placeholders do not appear as labels, so the
@@ -64,16 +61,17 @@ func TestAddTagViewRendersBlankDraft(t *testing.T) {
 
 func TestAddTagViewRendersPendingAndError(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addTagView{callbacks: stubCallbacks(prefs), prefs: prefs, attached: true}
+	view := newAddTagView(stubCallbacks(prefs), prefs)
+	view.attached = true
 	view.applyDraft("机器学习", "机器学习", app.PostRef{FeedID: 3, GUID: "g"}, true)
-	view.pending = true
+	view.pending.Set(true)
 
 	tester := renderAddTag(t, view)
 	if !tester.HasText("正在创建…") {
 		t.Error("Pending add-tag window is missing the pending button")
 	}
 
-	view.pending = false
+	view.pending.Set(false)
 	view.fail(errors.New("名称已被占用"))
 	tester = renderAddTag(t, view)
 	if !tester.HasText("创建失败：名称已被占用") {
@@ -83,7 +81,7 @@ func TestAddTagViewRendersPendingAndError(t *testing.T) {
 
 func TestAddTagViewShownColorHashesTheName(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addTagView{callbacks: stubCallbacks(prefs), prefs: prefs}
+	view := newAddTagView(stubCallbacks(prefs), prefs)
 	view.applyDraft("机器学习", "", app.PostRef{}, false)
 
 	untouched := view.shownColor()
@@ -94,8 +92,8 @@ func TestAddTagViewShownColorHashesTheName(t *testing.T) {
 		t.Errorf("shownColor changed across draws: %q then %q", untouched, again)
 	}
 
-	view.color = "red"
-	view.colorTouched = true
+	view.color.Set("red")
+	view.colorTouched.Set(true)
 	if got := view.shownColor(); got != "red" {
 		t.Errorf("shownColor = %q, want the hand-picked red", got)
 	}
@@ -103,15 +101,16 @@ func TestAddTagViewShownColorHashesTheName(t *testing.T) {
 
 func TestAddTagViewApplyDraftResetsState(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addTagView{callbacks: stubCallbacks(prefs), prefs: prefs, attached: true}
+	view := newAddTagView(stubCallbacks(prefs), prefs)
+	view.attached = true
 	view.applyDraft("机器学习", "机器学习", app.PostRef{FeedID: 3, GUID: "g"}, true)
-	view.color = "red"
-	view.colorTouched = true
-	view.pending = true
+	view.color.Set("red")
+	view.colorTouched.Set(true)
+	view.pending.Set(true)
 	view.fail(errors.New("名称已被占用"))
 
 	view.applyDraft("新闻", "", app.PostRef{}, false)
-	if view.name != "新闻" || view.keywords != "" || view.color != "" || view.colorTouched || view.pending || view.err != "" {
+	if view.name.Get() != "新闻" || view.keywords.Get() != "" || view.color.Get() != "" || view.colorTouched.Get() || view.pending.Get() || view.err.Get() != "" {
 		t.Errorf("applyDraft left state behind: %+v", view)
 	}
 	if view.attached {

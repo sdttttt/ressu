@@ -35,28 +35,44 @@ type confirmationResult struct {
 }
 
 // queuedConfirmation is one pending confirmation and its completion signal.
+// It is pure data: whether its panel is open follows the host's active
+// signal, and the answer lands by closing done.
 type queuedConfirmation struct {
 	ConfirmationRequest
-	// open backs ui.Dialog in 1.0; the overlay closes itself by setting it
-	// to false on Escape or an outside press.
-	open      ui.Signal[bool]
 	completed bool
 	done      chan struct{}
 	result    confirmationResult
 }
 
 // Confirmations renders GPU-native prompts inside the main window.
+//
+// The queue is plain data under mu, touched from any goroutine; the active
+// signal is its projection onto the view. Draw declares one DialogFor on
+// that signal, so promoting the next queued request (or clearing the last
+// one) opens and closes panels declaratively, and Escape or a press
+// outside clears the signal through the overlay itself — the watch Draw
+// installs turns that into completing the request as cancelled, which is
+// what the 0.11 Dismissed callback did.
 type Confirmations struct {
 	mu         sync.Mutex
 	window     *mygo.Window
 	appearance func() guitheme.Appearance
 	queued     []*queuedConfirmation
-	active     *queuedConfirmation
+	current    *queuedConfirmation
+	active     *ui.Signal[*queuedConfirmation]
+
+	// shown mirrors what the active signal holds; UI thread only, written
+	// by the watch so a dismissal can tell the closed panel's request
+	// apart from one answered by a button.
+	shown *queuedConfirmation
 }
 
 // NewConfirmations creates the in-app confirmation host.
 func NewConfirmations(appearance func() guitheme.Appearance) *Confirmations {
-	return &Confirmations{appearance: appearance}
+	return &Confirmations{
+		appearance: appearance,
+		active:     ui.NewSignal[*queuedConfirmation](nil),
+	}
 }
 
 // Attach connects confirmation rendering to the main window.
@@ -94,15 +110,17 @@ func (c *Confirmations) Confirm(
 	confirmation := &queuedConfirmation{ConfirmationRequest: request, done: make(chan struct{})}
 	c.enqueue(confirmation)
 	off := surface.OnClosed(func() {
-		c.complete(confirmation, false, context.Canceled)
+		c.cancel(confirmation, context.Canceled)
 	})
-	c.invalidate()
+	// The queue change projects onto the signal on the UI thread; the view
+	// may not have mounted yet, in which case Draw's first run projects the
+	// queue itself before declaring the dialog.
+	c.dispatch(c.syncActive)
 
 	select {
 	case <-ctx.Done():
-		if c.cancel(confirmation) {
+		if c.cancel(confirmation, ctx.Err()) {
 			off()
-			c.invalidate()
 		}
 		return false, ctx.Err()
 	case <-confirmation.done:
@@ -111,148 +129,162 @@ func (c *Confirmations) Confirm(
 	}
 }
 
-// enqueue adds one prompt without moving it to the UI thread.
+// enqueue adds one prompt, promoting it to the active request when none is.
 func (c *Confirmations) enqueue(confirmation *queuedConfirmation) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active == nil && len(c.queued) == 0 {
-		c.active = confirmation
-		c.active.open.Set(true)
+	if c.current == nil {
+		c.current = confirmation
 		return
 	}
 	c.queued = append(c.queued, confirmation)
 }
 
-// cancel removes a prompt before the user answers it.
-func (c *Confirmations) cancel(confirmation *queuedConfirmation) bool {
+// cancel removes a prompt before the user answers it and wakes the waiting
+// caller with err. It reports whether the prompt was still pending.
+func (c *Confirmations) cancel(confirmation *queuedConfirmation, err error) bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if confirmation.completed {
+		c.mu.Unlock()
 		return false
 	}
-	if c.active == confirmation {
-		c.activateNextLocked()
-	} else {
-		for i, item := range c.queued {
-			if item == confirmation {
-				c.queued = append(c.queued[:i], c.queued[i+1:]...)
-				break
-			}
-		}
-	}
-	c.completeLocked(confirmation, false, context.Canceled)
+	c.removeLocked(confirmation)
+	c.completeLocked(confirmation, false, err)
+	c.mu.Unlock()
+	c.dispatch(c.syncActive)
 	return true
 }
 
-// complete records an answer and wakes the waiting caller.
-func (c *Confirmations) complete(confirmation *queuedConfirmation, accepted bool, err error) {
+// answer records the button the user pressed and wakes the waiting caller.
+// Runs on the UI thread (a dialog button's OnClick).
+func (c *Confirmations) answer(confirmation *queuedConfirmation, accepted bool) {
 	c.mu.Lock()
-	if !c.removeLocked(confirmation) {
+	if confirmation.completed {
 		c.mu.Unlock()
 		return
 	}
-	c.completeLocked(confirmation, accepted, err)
+	c.removeLocked(confirmation)
+	c.completeLocked(confirmation, accepted, nil)
 	c.mu.Unlock()
-	c.invalidate()
+	c.syncActive()
 }
 
-// removeLocked removes an active or queued prompt once.
-func (c *Confirmations) removeLocked(confirmation *queuedConfirmation) bool {
-	if confirmation.completed {
-		return false
+// removeLocked takes an active or queued prompt out of the queue once,
+// promoting the next queued one when the active request goes.
+func (c *Confirmations) removeLocked(confirmation *queuedConfirmation) {
+	if c.current == confirmation {
+		c.promoteLocked()
+		return
 	}
-	if c.active == confirmation {
-		c.activateNextLocked()
-	} else {
-		found := false
-		for i, item := range c.queued {
-			if item == confirmation {
-				c.queued = append(c.queued[:i], c.queued[i+1:]...)
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
+	for i, item := range c.queued {
+		if item == confirmation {
+			c.queued = append(c.queued[:i], c.queued[i+1:]...)
+			return
 		}
 	}
-	return true
+}
+
+// promoteLocked moves the head of the queue into the active request.
+func (c *Confirmations) promoteLocked() {
+	if len(c.queued) == 0 {
+		c.current = nil
+		return
+	}
+	c.current = c.queued[0]
+	c.queued = c.queued[1:]
 }
 
 // completeLocked publishes an answer and closes its completion signal.
 func (c *Confirmations) completeLocked(confirmation *queuedConfirmation, accepted bool, err error) {
 	confirmation.completed = true
-	confirmation.open.Set(false)
 	confirmation.result = confirmationResult{accepted: accepted, err: err}
 	close(confirmation.done)
 }
 
-// activateNextLocked promotes the next queued prompt outside the UI frame.
-func (c *Confirmations) activateNextLocked() {
-	if len(c.queued) == 0 {
-		c.active = nil
-		return
-	}
-	c.active = c.queued[0]
-	c.queued = c.queued[1:]
-	c.active.open.Set(true)
+// syncActive projects the data-side queue onto the active signal. Runs on
+// the UI thread (Draw, dialog handlers, and Window.Update callbacks); the
+// signal compares by ==, so re-projecting an unchanged queue wakes nothing.
+func (c *Confirmations) syncActive() {
+	c.mu.Lock()
+	current := c.current
+	c.mu.Unlock()
+	c.active.Set(current)
 }
 
-// invalidate schedules the next confirmation frame.
-func (c *Confirmations) invalidate() {
+// dispatch runs fn on the UI thread: through the attached window when one
+// exists, directly otherwise — tests, and callers arriving after the window
+// went away, where a stale signal write is harmless.
+func (c *Confirmations) dispatch(fn func()) {
 	c.mu.Lock()
 	window := c.window
 	c.mu.Unlock()
 	if window != nil && !window.IsDestroyed() {
-		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
-		window.Invalidate()
-	}
-}
-
-// Draw renders the active confirmation prompt.
-func (c *Confirmations) Draw() {
-	c.mu.Lock()
-	confirmation := c.active
-	c.mu.Unlock()
-	if confirmation == nil {
+		window.Update(fn)
 		return
 	}
-	c.drawConfirmation(confirmation)
+	fn()
 }
 
-// drawConfirmation renders one modal and completes its pending request.
-func (c *Confirmations) drawConfirmation(confirmation *queuedConfirmation) {
-	theme := guitheme.New(c.appearance())
+// Draw declares the active confirmation prompt inside the window's view.
+// Runs once per mount: it projects the queue before declaring the
+// DialogFor, so requests that arrived before the view mounted show up, and
+// installs the watch that completes a request the overlay dismissed.
+func (c *Confirmations) Draw() {
+	// Escape and an outside press clear the signal through the overlay
+	// itself. The watch turns that into completing the closed request as
+	// cancelled — err nil, as the 0.11 Dismissed callback had it — and then
+	// projects the promoted queue, opening the next prompt's panel.
+	ui.Watch(func() *queuedConfirmation { return c.active.Get() }, func(now, _ *queuedConfirmation) {
+		prev := c.shown
+		if now == prev {
+			return
+		}
+		c.shown = now
+		if now != nil || prev == nil {
+			return
+		}
+		c.mu.Lock()
+		completed := prev.completed
+		if !completed {
+			c.removeLocked(prev)
+			c.completeLocked(prev, false, nil)
+		}
+		c.mu.Unlock()
+		if !completed {
+			c.syncActive()
+		}
+	})
+	c.syncActive()
 
+	theme := func() *ui.Theme { return guitheme.New(c.appearance()) }
 	ui.Themed(theme).Children(func() {
-		ui.Dialog(&confirmation.open, func(panel ui.Element) {
+		ui.DialogFor(c.active, func(confirmation *queuedConfirmation, panel ui.Element) {
 			panel.Role(ui.RoleAlertDialog).
 				Label(confirmation.Title).
 				Description(confirmation.Description)
-			ui.Column().Style(s.Gap(14), s.MaxWidth(390)).Children(func() {
+			ui.Column().Style(s.MaxWidth(390), s.Gap(14)).Children(func() {
 				ui.Column().Style(s.Gap(7)).Children(func() {
 					ui.Text(confirmation.Title).
 						Style(s.FontSize(17), s.FontWeight(s.Bold)).
 						Role(ui.RoleHeading).
 						Level(2)
-					// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Text(confirmation.Description).Style(s.TextColor(theme.TextMuted))
+					ui.Text(confirmation.Description).
+						Style(s.TextColor(func() s.Color { return theme().TextMuted }))
 				})
 				ui.Row().Style(s.Gap(9), s.Justify(s.End)).Children(func() {
 					ui.Button(confirmation.CancelLabel).OnClick(func() {
-						c.complete(confirmation, false, nil)
+						c.answer(confirmation, false)
 					})
-					button := ui.PrimaryButton(confirmation.ConfirmLabel)
+					confirm := ui.PrimaryButton(confirmation.ConfirmLabel)
 					if confirmation.Destructive {
-						button.Style(s.Background(theme.Danger), s.TextColor(s.RGBA(250, 250, 250, 0.98)))
+						confirm.Style(s.Background(func() s.Color { return theme().Danger }),
+							s.TextColor(s.RGBA(250, 250, 250, 0.98)))
 					}
-					button.OnClick(func() {
-						c.complete(confirmation, true, nil)
+					confirm.OnClick(func() {
+						c.answer(confirmation, true)
 					})
 				})
 			})
 		})
-		// TODO(mygo 1.0 S2): Dismissed() is gone; Escape/an outside press now only clears
-		// confirmation.open, so the request is not completed as cancelled here.
 	})
 }

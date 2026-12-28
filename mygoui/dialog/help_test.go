@@ -30,7 +30,7 @@ func TestHelpModalShowsShortcutsAndDismisses(t *testing.T) {
 
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
-	if help.open {
+	if help.open.Get() {
 		t.Error("help modal stayed open after Escape")
 	}
 	if help.Visible() {

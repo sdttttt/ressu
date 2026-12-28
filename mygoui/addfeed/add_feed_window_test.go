@@ -30,19 +30,16 @@ func timePtr(value time.Time) *time.Time { return &value }
 
 func TestAddFeedViewRendersDraft(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addFeedView{
-		callbacks: stubCallbacks(prefs),
-		prefs:     prefs,
-		url:       "https://example.com/feed.xml",
-		testedURL: "https://example.com/feed.xml",
-		title:     "示例",
-		preview: &Preview{
-			Title:       "示例订阅源",
-			SiteURL:     "https://example.com/",
-			Description: "一个测试订阅源",
-			Language:    "zh-CN",
-		},
-	}
+	view := newAddFeedView(stubCallbacks(prefs), prefs)
+	view.url.Set("https://example.com/feed.xml")
+	view.testedURL.Set("https://example.com/feed.xml")
+	view.title.Set("示例")
+	view.preview.Set(&Preview{
+		Title:       "示例订阅源",
+		SiteURL:     "https://example.com/",
+		Description: "一个测试订阅源",
+		Language:    "zh-CN",
+	})
 
 	tester := ui.NewTester(view.draw, addFeedWidth, addFeedHeight)
 	for _, want := range []string{
@@ -71,12 +68,9 @@ func TestAddFeedViewRendersDraft(t *testing.T) {
 
 func TestAddFeedViewRendersError(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addFeedView{
-		callbacks: stubCallbacks(prefs),
-		prefs:     prefs,
-		url:       "https://example.com/feed.xml",
-		err:       "操作失败：" + errors.New("无法读取订阅源").Error(),
-	}
+	view := newAddFeedView(stubCallbacks(prefs), prefs)
+	view.url.Set("https://example.com/feed.xml")
+	view.err.Set("操作失败：" + errors.New("无法读取订阅源").Error())
 
 	tester := ui.NewTester(view.draw, addFeedWidth, addFeedHeight)
 	if !tester.HasText("操作失败：无法读取订阅源") {
@@ -86,14 +80,11 @@ func TestAddFeedViewRendersError(t *testing.T) {
 
 func TestAddFeedViewRendersEditMode(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addFeedView{
-		callbacks:       stubCallbacks(prefs),
-		prefs:           prefs,
-		edit:            &app.Feed{ID: 7, URL: "https://example.com/feed.xml", Title: "自定义名称", CustomTitle: true},
-		url:             "https://example.com/feed.xml",
-		title:           "自定义名称",
-		remoteResources: app.ResourceAccessGoProxy,
-	}
+	view := newAddFeedView(stubCallbacks(prefs), prefs)
+	view.edit.Set(&app.Feed{ID: 7, URL: "https://example.com/feed.xml", Title: "自定义名称", CustomTitle: true})
+	view.url.Set("https://example.com/feed.xml")
+	view.title.Set("自定义名称")
+	view.remoteResources.Set(app.ResourceAccessGoProxy)
 
 	tester := ui.NewTester(view.draw, addFeedWidth, addFeedHeight)
 	for _, want := range []string{"订阅地址", "订阅名称", "保存修改", "测试地址", "远程资源访问方式", "文章保留数"} {
@@ -111,16 +102,13 @@ func TestAddFeedViewRendersEditMode(t *testing.T) {
 func TestAddFeedViewRendersFeedHealth(t *testing.T) {
 	prefs := app.DefaultPrefs()
 	openedAt := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	view := &addFeedView{
-		callbacks: stubCallbacks(prefs),
-		prefs:     prefs,
-		edit: &app.Feed{
-			ID:            7,
-			URL:           "https://example.com/feed.xml",
-			LastFetchedAt: timePtr(openedAt.Add(-2 * time.Hour)),
-		},
-		openedAt: openedAt,
-	}
+	view := newAddFeedView(stubCallbacks(prefs), prefs)
+	view.edit.Set(&app.Feed{
+		ID:            7,
+		URL:           "https://example.com/feed.xml",
+		LastFetchedAt: timePtr(openedAt.Add(-2 * time.Hour)),
+	})
+	view.openedAt = openedAt
 
 	tester := ui.NewTester(view.draw, addFeedWidth, addFeedHeight)
 	for _, want := range []string{"状态", "正常", "上次刷新", "2 小时前"} {
@@ -138,17 +126,14 @@ func TestAddFeedViewRendersFeedHealth(t *testing.T) {
 func TestAddFeedViewRendersFeedFailure(t *testing.T) {
 	prefs := app.DefaultPrefs()
 	openedAt := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	view := &addFeedView{
-		callbacks: stubCallbacks(prefs),
-		prefs:     prefs,
-		edit: &app.Feed{
-			ID:            7,
-			URL:           "https://example.com/feed.xml",
-			LastFetchedAt: timePtr(openedAt.Add(-30 * time.Minute)),
-			LastError:     "the server answered 500 Forbidden",
-		},
-		openedAt: openedAt,
-	}
+	view := newAddFeedView(stubCallbacks(prefs), prefs)
+	view.edit.Set(&app.Feed{
+		ID:            7,
+		URL:           "https://example.com/feed.xml",
+		LastFetchedAt: timePtr(openedAt.Add(-30 * time.Minute)),
+		LastError:     "the server answered 500 Forbidden",
+	})
+	view.openedAt = openedAt
 
 	tester := ui.NewTester(view.draw, addFeedWidth, addFeedHeight)
 	for _, want := range []string{"上次刷新失败", "错误信息", "the server answered 500 Forbidden", "上次刷新", "30 分钟前"} {
@@ -163,12 +148,9 @@ func TestAddFeedViewRendersFeedFailure(t *testing.T) {
 
 func TestAddFeedViewRendersUnfetchedFeed(t *testing.T) {
 	prefs := app.DefaultPrefs()
-	view := &addFeedView{
-		callbacks: stubCallbacks(prefs),
-		prefs:     prefs,
-		edit:      &app.Feed{ID: 7, URL: "https://example.com/feed.xml"},
-		openedAt:  time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC),
-	}
+	view := newAddFeedView(stubCallbacks(prefs), prefs)
+	view.edit.Set(&app.Feed{ID: 7, URL: "https://example.com/feed.xml"})
+	view.openedAt = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 
 	tester := ui.NewTester(view.draw, addFeedWidth, addFeedHeight)
 	for _, want := range []string{"状态", "尚未刷新"} {

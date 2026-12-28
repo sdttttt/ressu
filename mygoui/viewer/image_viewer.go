@@ -118,7 +118,10 @@ func openImageViewer(parent *mygo.Window, content imageViewerContent, alt string
 
 	if content.image != nil {
 		var viewer *mygo.Window
-		options.Content = ui.View(func() { imageViewerView(&content, viewer) })
+		// The view runs once while the window is still being created, so the
+		// window reference travels as a pointer: the context menu reads it on
+		// every right click, when appwindow.New has returned and set it.
+		options.Content = ui.View(func() { imageViewerView(&content, &viewer) })
 		viewer = appwindow.New(parent, options)
 		return
 	} else {
@@ -127,9 +130,14 @@ func openImageViewer(parent *mygo.Window, content imageViewerContent, alt string
 	appwindow.New(parent, options)
 }
 
-// imageViewerView draws the image and its native viewer actions.
-func imageViewerView(content *imageViewerContent, viewer *mygo.Window) {
+// imageViewerView draws the image and its native viewer actions. viewerRef
+// is dereferenced each time the menu opens: the view itself runs before the
+// viewer window exists, and under 1.0 it never runs again, so a plain
+// window value captured here would keep the download action disabled
+// forever.
+func imageViewerView(content *imageViewerContent, viewerRef **mygo.Window) {
 	ui.Image(func() ui.ImageSource { return content.image }).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill)).ContextMenu(func(m *ui.Menu) {
+		viewer := *viewerRef
 		copyItem := m.Item("复制图片")
 		pngData, err := content.clipboardPNG()
 		copyItem.Disabled(err != nil)

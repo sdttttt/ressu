@@ -13,6 +13,15 @@ import (
 	"github.com/sdttttt/ressu/core/app"
 )
 
+// snapshotStore mirrors the production bridge (mygoui/bridge.go): the
+// header reads its snapshot through the store, so every model change the
+// tests make lands in it the way the window's view would.
+func snapshotStore(model *app.Model) *ui.Store[app.Snapshot] {
+	state := ui.NewStore(model.Snapshot())
+	model.SetChanged(func() { state.Set(model.Snapshot()) })
+	return state
+}
+
 func TestHeaderShowsSelectedArticleAndTogglesStar(t *testing.T) {
 	model := app.NewStatusModel("")
 	model.SetAppearance(app.ThemeSystem, app.FontSizeSmall, "")
@@ -32,6 +41,7 @@ func TestHeaderShowsSelectedArticleAndTogglesStar(t *testing.T) {
 		},
 	)
 	starred := make(chan bool, 1)
+	updatedPost := make(chan app.PostSummary, 1)
 	snapshotRequested := make(chan bool, 1)
 	linkCopied := make(chan string, 1)
 	header := New(model, Callbacks{
@@ -40,8 +50,8 @@ func TestHeaderShowsSelectedArticleAndTogglesStar(t *testing.T) {
 				FeedID: 1, GUID: "first", Title: "First article",
 				URL: "https://example.com/first", Starred: false,
 			}
-			model.SetPostUpdated(updated)
 			starred <- false
+			updatedPost <- updated
 			return updated, nil
 		},
 		RequestSnapshot: func(*mygo.Window) {
@@ -52,7 +62,7 @@ func TestHeaderShowsSelectedArticleAndTogglesStar(t *testing.T) {
 		},
 	})
 
-	tester := ui.NewTester(header.View, 680, 120)
+	tester := ui.NewTester(func() { header.View(snapshotStore(model)) }, 680, 120)
 	tester.Frame()
 	for _, text := range []string{
 		"First article",
@@ -76,6 +86,13 @@ func TestHeaderShowsSelectedArticleAndTogglesStar(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("clicking the starred action did not toggle the star")
 	}
+	// The toggle ran on its own goroutine (goAsync), so the model update the
+	// production hub would post back to the window happens on the test
+	// thread instead, after the goroutine has fully finished: the reactive
+	// graph is single-threaded and its state must not race the UI thread
+	// (bridge.go).
+	header.runs.Wait()
+	model.SetPostUpdated(<-updatedPost)
 	tester.Frame()
 	if !tester.HasText("加星标") {
 		t.Error("article header did not refresh its star action")
@@ -123,7 +140,7 @@ func TestHeaderTagChipsAreDisplayOnly(t *testing.T) {
 	)
 	header := New(model, Callbacks{})
 
-	tester := ui.NewTester(header.View, 680, 160)
+	tester := ui.NewTester(func() { header.View(snapshotStore(model)) }, 680, 160)
 	tester.Frame()
 	for _, text := range []string{"News", "Rust"} {
 		if !tester.HasText(text) {
@@ -160,7 +177,7 @@ func TestHeaderExtractFullText(t *testing.T) {
 		},
 	})
 
-	tester := ui.NewTester(header.View, 680, 120)
+	tester := ui.NewTester(func() { header.View(snapshotStore(model)) }, 680, 120)
 	tester.Frame()
 	if err := tester.Click("提取全文"); err != nil {
 		t.Fatalf("click extract-full-text action: %v", err)
@@ -173,6 +190,10 @@ func TestHeaderExtractFullText(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("clicking the extract-full-text action did not extract the article")
 	}
+	// The extraction goroutine writes the busy signal on its own thread in
+	// tests (no attached window); let it finish so a later test's reactive
+	// work cannot overlap that write.
+	header.runs.Wait()
 }
 
 // TestHeaderExtractFullTextToleratesCancellation keeps the toast for real
@@ -201,7 +222,7 @@ func TestHeaderExtractFullTextToleratesCancellation(t *testing.T) {
 		},
 	})
 
-	tester := ui.NewTester(header.View, 680, 120)
+	tester := ui.NewTester(func() { header.View(snapshotStore(model)) }, 680, 120)
 	tester.Frame()
 	if err := tester.Click("提取全文"); err != nil {
 		t.Fatalf("click extract-full-text action: %v", err)
@@ -212,7 +233,12 @@ func TestHeaderExtractFullTextToleratesCancellation(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	// A real failure still toasts.
+	// A real failure still toasts. The first extraction's goroutine must be
+	// fully done first: it reads the callbacks and notifies from its own
+	// thread, and with no attached window its busy-signal reset was dropped,
+	// so the test clears the signal the way the window would have.
+	header.runs.Wait()
+	header.extracting.Set(false)
 	header.callbacks.ExtractFullText = func(int64, string) error {
 		return errors.New("boom")
 	}

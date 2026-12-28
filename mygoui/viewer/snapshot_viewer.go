@@ -33,13 +33,15 @@ type SnapshotCallbacks struct {
 }
 
 // snapshotViewerContent draws a stitched snapshot and its native actions.
+// The busy signal backs the disabled look of the save/copy actions: the
+// callbacks run synchronously on the UI thread, but a native dialog pumps
+// its own nested event loop, so the flag also guards re-entry.
 type snapshotViewerContent struct {
 	image     imageViewerContent
 	title     string
 	callbacks SnapshotCallbacks
 	parent    *mygo.Window
-	window    *mygo.Window
-	busy      bool
+	busy      *ui.Signal[bool]
 }
 
 // OpenSnapshot opens a native window showing a generated snapshot.
@@ -54,7 +56,7 @@ func OpenSnapshot(
 		return err
 	}
 
-	window := appwindow.New(parent, mygo.WindowOptions{
+	appwindow.New(parent, mygo.WindowOptions{
 		Title:           content.title,
 		Width:           snapshotViewerWidth,
 		Height:          snapshotViewerHeight,
@@ -66,7 +68,6 @@ func OpenSnapshot(
 		BackgroundColor: "#ffffff",
 		Content:         ui.View(func() { content.draw() }),
 	})
-	content.window = window
 	return nil
 }
 
@@ -89,33 +90,28 @@ func newSnapshotViewerContent(
 		title:     snapshotTitle(title),
 		callbacks: callbacks,
 		parent:    parent,
+		busy:      ui.NewSignal(false),
 	}, nil
 }
 
-// draw renders the preview toolbar and scrollable snapshot image.
+// draw renders the preview toolbar and scrollable snapshot image. The
+// snapshot viewer always uses the fixed light theme, so every style reads
+// the theme once and never needs a reactive attribute.
 func (v *snapshotViewerContent) draw() {
 	theme := guitheme.New(guitheme.Appearance{Theme: app.ThemeLight, FontSize: app.FontSizeMedium})
 	ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Background)).Children(func() {
-			// TODO(mygo 1.0): .Padding(theme.Space(3)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Gap(theme.Space(3)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().Style(s.NoShrink(true), s.Padding(theme.Space(3), theme.Space(4)), s.Gap(theme.Space(3)), s.Align(s.Center)).
 				Children(func() {
-					// TODO(mygo 1.0): .TextColor(theme.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(v.title).
 						Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"), s.FontWeight(600), s.TextColor(theme.Text))
 					v.drawSave()
 					v.drawCopy()
 				})
-			// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(s.NoShrink(true), s.Width(s.Fill), s.Height(1), s.Background(theme.Border))
-			// TODO(mygo 1.0): .Padding(theme.Space(4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(theme.Space(4)), s.Background(theme.Background)).
 				Children(func() {
 					width, height := ui.ImageSize(v.image.image)
-					// TODO(mygo 1.0): .AspectRatio(width / height) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.AspectRatio(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Image(func() ui.ImageSource { return v.image.image }).
 						Style(s.MaxWidth(s.Percent(100)), s.AspectRatio(width/height))
 				})
@@ -126,14 +122,14 @@ func (v *snapshotViewerContent) draw() {
 // drawSave renders the save action and reports its result.
 func (v *snapshotViewerContent) drawSave() {
 	save := ui.PrimaryButton("保存")
-	save.Disabled(v.busy)
+	save.Disabled(func() bool { return v.busy.Get() })
 	save.OnClick(func() {
-		if v.busy || v.callbacks.Save == nil {
+		if v.busy.Get() || v.callbacks.Save == nil {
 			return
 		}
-		v.busy = true
+		v.busy.Set(true)
 		path, err := v.callbacks.Save(v.parent, v.image.data, v.title)
-		v.busy = false
+		v.busy.Set(false)
 		if err != nil {
 			v.notify("error", "无法保存快照")
 			return
@@ -149,14 +145,14 @@ func (v *snapshotViewerContent) drawSave() {
 // drawCopy renders the clipboard action and reports its result.
 func (v *snapshotViewerContent) drawCopy() {
 	copy := ui.Button("复制")
-	copy.Disabled(v.busy)
+	copy.Disabled(func() bool { return v.busy.Get() })
 	copy.OnClick(func() {
-		if v.busy || v.callbacks.Copy == nil {
+		if v.busy.Get() || v.callbacks.Copy == nil {
 			return
 		}
-		v.busy = true
+		v.busy.Set(true)
 		err := v.callbacks.Copy(v.image.data)
-		v.busy = false
+		v.busy.Set(false)
 		if err != nil {
 			v.notify("error", "无法复制快照")
 			return
@@ -165,17 +161,15 @@ func (v *snapshotViewerContent) drawCopy() {
 	})
 }
 
-// notify forwards a result to application notifications, falling back to the
-// viewer when no queue is available in tests.
+// notify forwards a result to application notifications. The 0.11 host
+// also invalidated the viewer window here to repaint the busy look; in
+// 1.0 the busy signal already drives the disabled binding, and toasts
+// reach the main window through the Notifications queue on their own.
 func (v *snapshotViewerContent) notify(level, message string) {
 	if v.callbacks.Notify == nil {
 		return
 	}
 	v.callbacks.Notify(level, message)
-	if v.window != nil && !v.window.IsDestroyed() {
-		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
-		v.window.Invalidate()
-	}
 }
 
 // snapshotTitle chooses a concise, article-controlled snapshot title.
