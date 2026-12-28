@@ -214,7 +214,7 @@ func (s *addTagView) draw() {
 		ui.Row().Style(style.NoShrink(true), style.Padding(6, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Show(func() bool { return s.err.Get() != "" },
 				func() {
-					ui.Text(s.err.Get()).Style(style.TextColor(theme.Danger), style.Grow(1))
+					ui.Text(s.err).Style(style.TextColor(theme.Danger), style.Grow(1))
 				},
 				func() {
 					ui.Text("关键词命中的文章会在刷新时自动打标").

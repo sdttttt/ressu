@@ -289,10 +289,16 @@ func (s *addFeedView) draw() {
 
 			ui.Column().Style(style.Gap(8)).Children(func() {
 				ui.Show(func() bool { return s.preview.Get() != nil }, func() {
-					s.drawPreview(theme)
+					// A re-test swaps the preview in place (nil is never
+					// passed through), so the Show alone would leave the old
+					// block standing; the Dynamic re-makes it as the preview
+					// signal moves.
+					ui.Dynamic(func() {
+						s.drawPreview(theme)
+					})
 				})
 				ui.Show(func() bool { return s.err.Get() != "" }, func() {
-					ui.Text(s.err.Get()).Style(style.TextColor(theme.Danger))
+					ui.Text(s.err).Style(style.TextColor(theme.Danger))
 				})
 			})
 		})
@@ -301,7 +307,7 @@ func (s *addFeedView) draw() {
 		ui.Row().Style(style.NoShrink(true), style.Padding(6, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Show(func() bool { return s.err.Get() != "" },
 				func() {
-					ui.Text(s.err.Get()).Style(style.TextColor(theme.Danger), style.Grow(1))
+					ui.Text(s.err).Style(style.TextColor(theme.Danger), style.Grow(1))
 				},
 				func() {
 					ui.Show(func() bool { return s.importing.Get() },
@@ -332,9 +338,10 @@ func (s *addFeedView) draw() {
 
 // drawHealth renders the read-only refresh state of the edited feed. The
 // window is a snapshot taken when the edit started, so the relative stamp
-// does not tick while the window stays open.
+// does not tick while the window stays open; Peek reads the draft once on
+// purpose, as the Show above it remounts this view per edit draft.
 func (s *addFeedView) drawHealth(theme *ui.Theme) {
-	edit := s.edit.Get()
+	edit := s.edit.Peek()
 	if edit == nil {
 		return
 	}

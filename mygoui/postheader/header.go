@@ -126,13 +126,19 @@ func (h *Header) View(st *ui.Store[app.Snapshot]) {
 			s.Background(func() s.Color { return palette().Background })).Children(func() {
 			ui.Dynamic(func() {
 				p := post.Get()
+				// Read here, in the Dynamic's own body: the reads inside the
+				// Children bodies below count to the row's build, not to this
+				// Dynamic, so a moved feed title or tag list has to wake it
+				// from the top.
+				title := feedTitle.Get()
+				tagList := tags.Get()
 				h.drawTitle(theme, p)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(scaledBind(theme, 12))).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						h.drawMeta(theme, p, feedTitle.Get())
+						h.drawMeta(theme, p, title)
 					})
 					ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(scaledBind(theme, 2))).Children(func() {
-						h.drawActions(theme, p, tags.Get())
+						h.drawActions(theme, p, tagList)
 					})
 				})
 				h.drawTagChips(theme, p)

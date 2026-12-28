@@ -385,9 +385,11 @@ func (s *Sidebar) DrawOverlay(st *ui.Store[app.Snapshot]) {
 	ui.Show(func() bool { return s.shown.Get() }, func() {
 		anim := ui.Snappy
 		// Either the user's reduce-motion preference or the desktop's
-		// asks for the pose to land at once. Read once per mount: the
-		// preference rarely changes, and the next mount picks it up.
-		if st.Peek().ReduceMotion || c.Preferences().ReduceMotion {
+		// asks for the pose to land at once. Read once per mount on
+		// purpose — the preference rarely changes, and the next mount
+		// picks it up — so Untrack keeps the reads out of the Show's
+		// body, where a window value's read is a violation.
+		if st.Peek().ReduceMotion || ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
 			anim = poseSnap
 		}
 		panel := ui.Column().Key("floating-sidebar").
@@ -724,7 +726,10 @@ func (s *Sidebar) sidebarFeedRow(
 		icon = placeholderIcon
 	}
 	item := ui.SidebarItem(id, icon, feed.Title)
-	reorderable := reorderingFeeds(s.search.Get())
+	// Peek reads the filter once on purpose: the row is keyed on
+	// reorderable (see the For above), so a filter flip rebuilds it and
+	// this read is fresh per build.
+	reorderable := reorderingFeeds(s.search.Peek())
 	if reorderable {
 		item = item.Drag(feed.ID)
 	}

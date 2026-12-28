@@ -497,9 +497,15 @@ func (s *settingsView) fontFamilyField(theme *ui.Memo[*ui.Theme], label string, 
 				style.BorderWidth(1),
 				style.BorderColor(func() style.Color { return theme.Get().Border }))
 			for _, option := range fontFamilyOptions {
+				// A Checked state takes constant colors — a dynamic attr in a
+				// state panics as it builds — and the popup re-makes its items
+				// while they show, so each open picks up the theme of the
+				// moment; Untrack reads the memo once on purpose.
+				accent := ui.Untrack(func() style.Color { return theme.Get().Accent })
+				accentText := ui.Untrack(func() style.Color { return theme.Get().AccentText })
 				item := cb.Item(option.value).Style(style.Padding(6, 10), style.Checked(
-					style.Background(func() style.Color { return theme.Get().Accent }),
-					style.TextColor(func() style.Color { return theme.Get().AccentText })))
+					style.Background(accent),
+					style.TextColor(accentText)))
 				item.Children(func() { ui.Text(option.label) })
 			}
 		})
