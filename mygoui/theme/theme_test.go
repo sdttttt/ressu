@@ -53,10 +53,11 @@ func TestNewResolvesFontFamily(t *testing.T) {
 func TestNewFollowsDesktopPreferences(t *testing.T) {
 	// The desktop offers its own accent color, asks for high contrast and
 	// scales text up; the theme must take the accessibility settings but
-	// keep the reader's brand accent.
-	// TODO(mygo 1.0): style.Color{…} literals are ignored by style attributes in 1.0 (unexported set flag): use s.RGB, s.RGBA or s.Hex
+	// keep the reader's brand accent. The preferences must be in place
+	// from the first frame (TesterOptions): a view runs once, so
+	// SetPreferences after NewTester lands too late for theme.New.
 	prefs := ui.Preferences{
-		Accent:       s.Color{R: 219, G: 39, B: 119, A: 255},
+		Accent:       s.RGB(219, 39, 119),
 		HighContrast: true,
 		TextScale:    1.5,
 	}
@@ -65,9 +66,7 @@ func TestNewFollowsDesktopPreferences(t *testing.T) {
 		native = theme.New(theme.Appearance{Theme: app.ThemeDark, FontSize: app.FontSizeSmall})
 	}
 
-	tester := ui.NewTester(view, 100, 100)
-	tester.SetPreferences(prefs)
-	tester.SetDark(true)
+	tester := ui.NewTesterWith(view, 100, 100, ui.TesterOptions{Preferences: prefs, Dark: true})
 	tester.Frame()
 
 	base := ui.DarkTheme()
@@ -80,6 +79,8 @@ func TestNewFollowsDesktopPreferences(t *testing.T) {
 	if native.Border != base.Border.Mix(base.Text, 0.45) {
 		t.Errorf("high contrast not applied to borders: %v", native.Border)
 	}
+	// The opaque focus ring is re-pinned after WithAccent, which resets it
+	// to a translucent shade while recomputing the brand accent (0ba3364).
 	if native.Focus.A != 255 {
 		t.Errorf("focus ring translucent under high contrast: %v", native.Focus)
 	}
@@ -87,9 +88,8 @@ func TestNewFollowsDesktopPreferences(t *testing.T) {
 
 func TestNewKeepsSepiaFixed(t *testing.T) {
 	// Sepia keeps its warm palette whatever the desktop asks for.
-	// TODO(mygo 1.0): style.Color{…} literals are ignored by style attributes in 1.0 (unexported set flag): use s.RGB, s.RGBA or s.Hex
 	prefs := ui.Preferences{
-		Accent:       s.Color{R: 219, G: 39, B: 119, A: 255},
+		Accent:       s.RGB(219, 39, 119),
 		HighContrast: true,
 		TextScale:    1.5,
 	}
@@ -98,9 +98,7 @@ func TestNewKeepsSepiaFixed(t *testing.T) {
 		native = theme.New(theme.Appearance{Theme: app.ThemeSepia, FontSize: app.FontSizeSmall})
 	}
 
-	tester := ui.NewTester(view, 100, 100)
-	tester.SetPreferences(prefs)
-	tester.SetDark(true)
+	tester := ui.NewTesterWith(view, 100, 100, ui.TesterOptions{Preferences: prefs, Dark: true})
 	tester.Frame()
 
 	if native.Accent != s.Oklch(0.53, 0.09, 65) {
@@ -108,5 +106,31 @@ func TestNewKeepsSepiaFixed(t *testing.T) {
 	}
 	if native.FontSize != ui.DarkTheme().FontSize*theme.FontScale(app.FontSizeSmall) {
 		t.Errorf("sepia font size picked up the system scaling: %v", native.FontSize)
+	}
+}
+
+func TestNewFollowsSystemAppearance(t *testing.T) {
+	// A ThemeSystem appearance re-resolves through Context.Theme inside a
+	// Themed theme function: switching the desktop's appearance re-runs
+	// the function and the themed subtree paints the other palette.
+	var themed *ui.Theme
+	themeFn := func() *ui.Theme {
+		themed = theme.New(theme.Appearance{Theme: app.ThemeSystem, FontSize: app.FontSizeSmall})
+		return themed
+	}
+
+	tester := ui.NewTesterWith(func() {
+		ui.Themed(themeFn).Children(func() {})
+	}, 100, 100, ui.TesterOptions{Dark: false})
+	tester.Frame()
+	if themed.Dark {
+		t.Fatal("system appearance resolved dark in a light window")
+	}
+
+	// The desktop switches to dark: the theme function re-runs inside the
+	// Themed (Context.Theme is a tracked read) and the subtree re-resolves.
+	tester.SetDark(true)
+	if !themed.Dark {
+		t.Fatal("system appearance stayed light on a dark desktop")
 	}
 }

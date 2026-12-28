@@ -40,27 +40,24 @@ func TestLicensesDataIntegrity(t *testing.T) {
 }
 
 func TestLicensesViewRendersEntries(t *testing.T) {
-	view := &licensesView{
-		entries: []licenseEntry{
-			{
-				Name:    "github.com/mmcdole/gofeed",
-				Version: "v1.7.0",
-				License: "MIT",
-				URL:     "https://pkg.go.dev/github.com/mmcdole/gofeed@v1.7.0",
-				Kind:    "go",
-				Text:    "Permission is hereby granted, free of charge.",
-			},
-			{
-				Name:    "seroval",
-				Version: "1.8.2",
-				License: "MIT",
-				URL:     "https://www.npmjs.com/package/seroval",
-				Kind:    "frontend",
-				Text:    "seroval fixture license body.",
-			},
+	view := newLicensesView(Info{}, []licenseEntry{
+		{
+			Name:    "github.com/mmcdole/gofeed",
+			Version: "v1.7.0",
+			License: "MIT",
+			URL:     "https://pkg.go.dev/github.com/mmcdole/gofeed@v1.7.0",
+			Kind:    "go",
+			Text:    "Permission is hereby granted, free of charge.",
 		},
-		split: licensesListShare,
-	}
+		{
+			Name:    "seroval",
+			Version: "1.8.2",
+			License: "MIT",
+			URL:     "https://www.npmjs.com/package/seroval",
+			Kind:    "frontend",
+			Text:    "seroval fixture license body.",
+		},
+	})
 
 	tester := ui.NewTester(view.draw, licensesWidth, licensesHeight)
 	tester.Frame()
@@ -84,27 +81,24 @@ func TestLicensesViewRendersEntries(t *testing.T) {
 }
 
 func TestLicensesViewSelectsEntry(t *testing.T) {
-	view := &licensesView{
-		entries: []licenseEntry{
-			{
-				Name:    "github.com/mmcdole/gofeed",
-				Version: "v1.7.0",
-				License: "MIT",
-				URL:     "https://pkg.go.dev/github.com/mmcdole/gofeed@v1.7.0",
-				Kind:    "go",
-				Text:    "Permission is hereby granted, free of charge.",
-			},
-			{
-				Name:    "seroval",
-				Version: "1.8.2",
-				License: "MIT",
-				URL:     "https://www.npmjs.com/package/seroval",
-				Kind:    "frontend",
-				Text:    "seroval fixture license body.",
-			},
+	view := newLicensesView(Info{}, []licenseEntry{
+		{
+			Name:    "github.com/mmcdole/gofeed",
+			Version: "v1.7.0",
+			License: "MIT",
+			URL:     "https://pkg.go.dev/github.com/mmcdole/gofeed@v1.7.0",
+			Kind:    "go",
+			Text:    "Permission is hereby granted, free of charge.",
 		},
-		split: licensesListShare,
-	}
+		{
+			Name:    "seroval",
+			Version: "1.8.2",
+			License: "MIT",
+			URL:     "https://www.npmjs.com/package/seroval",
+			Kind:    "frontend",
+			Text:    "seroval fixture license body.",
+		},
+	})
 
 	tester := ui.NewTester(view.draw, licensesWidth, licensesHeight)
 	tester.Frame()

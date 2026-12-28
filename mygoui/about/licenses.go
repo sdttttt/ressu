@@ -4,7 +4,6 @@ import (
 	"cmp"
 	_ "embed"
 	"encoding/json"
-	"strconv"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -62,6 +61,13 @@ var loadLicenses = sync.OnceValue(func() []licenseEntry {
 	return data.Entries
 })
 
+// entryKey is the stable id of one dependency: the embedded data is static
+// and free of duplicates (the data test pins both), so the name and the
+// version together identify an entry across remakes.
+func entryKey(entry licenseEntry) string {
+	return entry.Name + "@" + entry.Version
+}
+
 // openLicenses opens the single native licenses window.
 func openLicenses(parent *mygo.Window, info Info) {
 	licensesWindow.Lock()
@@ -73,7 +79,7 @@ func openLicenses(parent *mygo.Window, info Info) {
 	}
 	licensesWindow.Unlock()
 
-	view := &licensesView{info: info, entries: loadLicenses(), split: ui.NewSignal(licensesListShare)}
+	view := newLicensesView(info, loadLicenses())
 	options := mygo.WindowOptions{
 		Title:           "开源许可",
 		Width:           licensesWidth,
@@ -101,26 +107,57 @@ func openLicenses(parent *mygo.Window, info Info) {
 	})
 }
 
+// newLicensesView builds the licenses view over entries: the selection
+// starts on the first entry, the way the field's zero index used to.
+func newLicensesView(info Info, entries []licenseEntry) *licensesView {
+	selected := ""
+	if len(entries) > 0 {
+		selected = entryKey(entries[0])
+	}
+	return &licensesView{
+		info:     info,
+		entries:  entries,
+		selected: ui.NewSignal(selected),
+		split:    ui.NewSignal(licensesListShare),
+	}
+}
+
 // licensesView renders the dependency license browser of the licenses window.
 type licensesView struct {
-	info     Info
-	entries  []licenseEntry
-	selected int
+	info    Info
+	entries []licenseEntry
+
+	// selected holds the entry key shown in the detail pane; the empty
+	// string (or a key the data lost) shows the fallback notice.
+	selected *ui.Signal[string]
 	split    *ui.Signal[float32]
 	window   *mygo.Window
 }
 
-// draw renders one frame of the licenses window.
+// selectedEntry returns the entry the selection names, or nil when the
+// selection is empty or stale.
+func (v *licensesView) selectedEntry() *licenseEntry {
+	key := v.selected.Get()
+	for i := range v.entries {
+		if entryKey(v.entries[i]) == key {
+			return &v.entries[i]
+		}
+	}
+	return nil
+}
+
+// draw renders the licenses window. It runs once: the info behind the
+// theme is fixed at construction, so the theme tokens pass as plain
+// values, and only the selection moves through its signal.
 func (v *licensesView) draw() {
 	theme := guitheme.New(guitheme.Appearance{Theme: v.info.Theme, FontSize: v.info.FontSize, FontFamily: v.info.UIFontFamily})
 
 	ui.Themed(theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.SplitPercent(v.split, func() { v.drawList(theme) }, func() { v.drawDetail(theme) }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
 
-		// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(theme.Border))
 		ui.Row().Style(s.NoShrink(true), s.Padding(12, 20), s.Gap(12), s.Align(s.Center)).Children(func() {
-			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// The entry count is fixed once the window is made.
 			ui.Textf("%d 个组件", len(v.entries)).Style(s.TextColor(theme.TextMuted), s.Grow(1))
 			ui.Button("关闭").OnClick(func() {
 				if v.window != nil {
@@ -131,28 +168,27 @@ func (v *licensesView) draw() {
 	})
 }
 
-// drawList draws the scrollable list of licensed dependencies.
+// drawList draws the scrollable list of licensed dependencies. The rows
+// go through For so each keeps its state across remakes under its
+// stable key.
 func (v *licensesView) drawList(theme *ui.Theme) {
-	if v.selected >= len(v.entries) {
-		v.selected = max(len(v.entries)-1, 0)
-	}
 	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 12)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(2)).Children(func() {
-			for i, entry := range v.entries {
-				v.drawEntryRow(theme, i, entry)
-			}
+			ui.For(v.entries, entryKey, func(entry licenseEntry) {
+				v.drawEntryRow(theme, entry)
+			})
 		})
 	})
 }
 
 // drawEntryRow draws one dependency row of the list pane; the selected row
-// carries a highlight and its license shows in the detail pane.
-func (v *licensesView) drawEntryRow(theme *ui.Theme, index int, entry licenseEntry) {
+// carries a highlight, and clicking it shows its license in the detail pane.
+func (v *licensesView) drawEntryRow(theme *ui.Theme, entry licenseEntry) {
+	key := entryKey(entry)
 	row := ui.ButtonBase().
-		Key("license-"+strconv.Itoa(index)).
-		// TODO(mygo 1.0): the selection highlight reads v.selected, a plain field the view reads once; S2 moves it into a signal
+		Key("license-"+key).
 		Style(s.Grow(1), s.Padding(8, 10), s.Radius(6), s.Background(func() s.Color {
-			if index == v.selected {
+			if v.selected.Get() == key {
 				return theme.Selection
 			}
 			return s.Transparent
@@ -160,43 +196,42 @@ func (v *licensesView) drawEntryRow(theme *ui.Theme, index int, entry licenseEnt
 	row.Children(func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Text(entry.Name).Style(s.Grow(1), s.Ellipsis("…"))
-			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(entry.Version).Style(s.TextColor(theme.TextMuted))
-			// TODO(mygo 1.0): .Background(theme.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .TextColor(theme.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Badge(entry.License).Style(s.Background(theme.Surface), s.TextColor(theme.Text))
 		})
 	})
-	// TODO(mygo 1.0): this handler changes v.selected, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	row.OnClick(func() {
-		v.selected = index
+		v.selected.Set(key)
 	})
 }
 
 // drawDetail draws the selected dependency's license name, link, and full
-// text, or a fallback notice when no entry is available.
+// text, or a fallback notice when the selection names no entry (the empty
+// data the loader guards against). The pane's content goes through For
+// keyed by the entry: moving the selection remakes the row, so the
+// made-once Link and the monospace body follow the selected entry.
 func (v *licensesView) drawDetail(theme *ui.Theme) {
+	selected := func() []licenseEntry {
+		if entry := v.selectedEntry(); entry != nil {
+			return []licenseEntry{*entry}
+		}
+		return nil
+	}
 	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(16, 20)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if v.selected < 0 || v.selected >= len(v.entries) {
-				// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("许可数据缺失").Style(s.TextColor(theme.TextMuted))
-				return
-			}
-			entry := v.entries[v.selected]
-			ui.Text(entry.Name).Style(s.FontWeight(s.Bold), s.Ellipsis("…"))
-			// TODO(mygo 1.0): .TextColor(theme.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Textf("版本 %s", entry.Version).Style(s.TextColor(theme.TextMuted))
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				// TODO(mygo 1.0): .Background(theme.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .TextColor(theme.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Badge(entry.License).Style(s.Background(theme.Surface), s.TextColor(theme.Text))
-				ui.Link(entry.URL, entry.URL)
+			ui.For(selected, entryKey, func(entry licenseEntry) {
+				ui.Text(entry.Name).Style(s.FontWeight(s.Bold), s.Ellipsis("…"))
+				ui.Text("版本 " + entry.Version).Style(s.TextColor(theme.TextMuted))
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Badge(entry.License).Style(s.Background(theme.Surface), s.TextColor(theme.Text))
+					ui.Link(entry.URL, entry.URL)
+				})
+				ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(theme.Border))
+				ui.Text(entry.Text).Selectable().Style(s.Font("monospace"))
 			})
-			// TODO(mygo 1.0): .Background(theme.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(theme.Border))
-			ui.Text(entry.Text).Selectable().Style(s.Font("monospace"))
+			ui.Show(func() bool { return v.selectedEntry() == nil }, func() {
+				ui.Text("许可数据缺失").Style(s.TextColor(theme.TextMuted))
+			})
 		})
 	})
 }

@@ -45,9 +45,9 @@ type IconButtonOptions struct {
 
 // IconButton draws a themed icon button and runs Action only when enabled.
 func IconButton(colors IconButtonColors, options IconButtonOptions) ui.Element {
-	// TODO(mygo 1.0 S2): the size/radius attrs below are static on purpose — options are
-	// fixed at construction time so a once-made style is correct; revisit only if
-	// IconButton ever takes signal-backed options.
+	// The size, radius and state attrs below are static on purpose: the
+	// options are fixed at construction time, so a once-made style is
+	// correct. Revisit only if IconButton ever takes signal-backed options.
 	button := ui.ButtonBase().
 		Style(s.Width(options.Size), s.Height(options.Size), s.Radius(options.Radius), s.Cursor(s.CursorPointer),
 			s.Background(s.Transparent),

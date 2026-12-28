@@ -21,6 +21,12 @@ type Appearance struct {
 }
 
 // New maps appearance preferences to the colors and fonts used by native UI.
+//
+// The ThemeSystem branch reads Context.Theme, which tracks the desktop's
+// appearance: called inside a Themed theme function (the windows and
+// surfaces do), the branch re-runs when the system switches light/dark and
+// the themed subtree re-resolves. A view body calling it directly just sees
+// the current value, same as 0.11's per-frame redraw saw.
 func New(appearance Appearance) *ui.Theme {
 	c := ui.Current()
 	base := ui.LightTheme()
@@ -30,7 +36,6 @@ func New(appearance Appearance) *ui.Theme {
 	case app.ThemeSepia:
 		base = ui.LightTheme()
 	case app.ThemeSystem:
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if c.Theme().Dark {
 			base = ui.DarkTheme()
 		}
