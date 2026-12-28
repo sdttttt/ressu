@@ -885,6 +885,23 @@ func (s *Sidebar) drawTagDot(theme func() *ui.Theme, color string) {
 	})
 }
 
+// iconMaxSide caps the decoded side of a feed icon. The sidebar draws it
+// in a 16 DIP square, so 64 leaves retina room; feeds sometimes serve
+// their full-size logo as the "favicon", and an uncapped decode of one
+// costs megabytes that outlive the row by days (iconTTL).
+const iconMaxSide = 64
+
+// decodeIcon decodes a feed icon to a bitmap no longer on either side
+// than iconMaxSide. Icons without pixel data to shrink (SVG) fall back
+// to DecodeImage.
+func decodeIcon(data []byte) (ui.ImageSource, error) {
+	bitmap, err := ui.DecodeBitmapScaled(data, iconMaxSide)
+	if err == nil {
+		return bitmap, nil
+	}
+	return ui.DecodeImage(data)
+}
+
 // loadIcon starts the async load of a subscription's favicon. The result
 // lands on the UI thread through the window context's Post — the 0.11
 // loader invalidated the window from the goroutine — and the iconVersion
@@ -913,14 +930,19 @@ func (s *Sidebar) loadIcon(feed app.Feed) {
 		icon, err := callbacks.Icon(context.Background(), feed.ID)
 		decoded := sidebarIcon{feedURL: feed.IconURL, missing: err != nil || len(icon.Data) == 0}
 		if err == nil && len(icon.Data) > 0 {
-			if source, decodeErr := ui.DecodeImage(icon.Data); decodeErr == nil {
+			if source, decodeErr := decodeIcon(icon.Data); decodeErr == nil {
 				decoded = sidebarIcon{source: source, feedURL: feed.IconURL, fetched: time.Now()}
 			}
 		}
 		ctx.Post(func() {
 			s.mu.Lock()
-			s.icons[feed.ID] = decoded
-			delete(s.loadingIcons, feed.ID)
+			// A feed removed mid-flight deleted its loading flag; its
+			// icon is not wanted any more, so the landing discards itself
+			// instead of writing the entry back.
+			if s.loadingIcons[feed.ID] {
+				s.icons[feed.ID] = decoded
+				delete(s.loadingIcons, feed.ID)
+			}
 			s.mu.Unlock()
 			s.iconVersion.Set(s.iconVersion.Peek() + 1)
 		})
@@ -944,6 +966,10 @@ func (s *Sidebar) removeFeed(feedID int64) {
 	s.mu.Lock()
 	window := s.window
 	callbacks := s.callbacks
+	// A removed feed's icon is not wanted any more: drop its entry and
+	// any in-flight load, whose landing then discards itself.
+	delete(s.icons, feedID)
+	delete(s.loadingIcons, feedID)
 	s.mu.Unlock()
 	s.runAsync(func() { callbacks.Remove(window, feedID) })
 }

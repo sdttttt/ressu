@@ -869,17 +869,17 @@ func TestPostListLoadsArticleThumbnails(t *testing.T) {
 		}
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for len(postList.thumbs) < 2 {
+	for postList.thumbs.len() < 2 {
 		tester.Frame()
 		if time.Now().After(deadline) {
 			t.Fatalf("thumbnails not decoded, cache = %+v", postList.thumbs)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if postList.thumbs["https://example.com/a.png"].missing {
+	if thumb, _ := postList.thumbs.get("https://example.com/a.png"); thumb.missing {
 		t.Error("loadable image marked missing")
 	}
-	if !postList.thumbs["https://example.com/broken.png"].missing {
+	if thumb, _ := postList.thumbs.get("https://example.com/broken.png"); !thumb.missing {
 		t.Error("failed image not marked missing")
 	}
 	// Render the loaded state: the decoded thumbnail joins the card and the

@@ -32,8 +32,9 @@ const (
 	minThumbSide = 24
 	// thumbRatio sizes the thumbnail below the card's full content height.
 	thumbRatio = 0.75
-	// maxThumbs bounds the decoded thumbnail cache; reaching it drops the
-	// whole cache, and visible rows reload their images on demand.
+	// maxThumbs bounds the decoded thumbnail cache. At the cap the cache
+	// evicts its single oldest entry, so bounds stay a memory bound rather
+	// than a reload trigger; visible rows keep their thumbnails.
 	maxThumbs = 256
 )
 
@@ -147,7 +148,7 @@ type List struct {
 
 	// Thumbnail cache; thumbVersion wakes the row conditions a landing
 	// concerns.
-	thumbs       map[string]postThumb
+	thumbs       *thumbCache
 	loadingThumb map[string]bool
 	thumbVersion *ui.Signal[int]
 }
@@ -177,7 +178,7 @@ func New(model *app.Model, callbacks Callbacks) *List {
 		scroll:       ui.NewScrollState(),
 		thumbVersion: ui.NewSignal(0),
 		rows:         make(map[string]*postRowHandle),
-		thumbs:       make(map[string]postThumb),
+		thumbs:       newThumbCache(),
 		loadingThumb: make(map[string]bool),
 	}
 }
@@ -648,7 +649,8 @@ func (l *List) drawPost(
 			ui.Show(func() bool { return l.showThumb(post, sideOf) }, func() {
 				ui.Image(func() ui.ImageSource {
 					l.thumbVersion.Get()
-					return l.thumbs[post.Image].source
+					thumb, _ := l.thumbs.get(post.Image)
+					return thumb.source
 				}).
 					Fit(ui.Cover).Style(s.Width(sideOf), s.Height(sideOf), s.Radius(l.scaledBind(theme, 6)), s.AlignSelf(s.Center), s.NoShrink(true))
 			})
@@ -697,7 +699,7 @@ func (l *List) showThumb(post app.PostSummary, side func() float32) bool {
 		return false
 	}
 	l.thumbVersion.Get()
-	thumb, ok := l.thumbs[post.Image]
+	thumb, ok := l.thumbs.get(post.Image)
 	if !ok {
 		l.loadThumb(post.Image)
 		return false
@@ -755,16 +757,13 @@ func (l *List) loadThumb(source string) {
 		// loading flag.
 		return
 	}
-	if len(l.thumbs) >= maxThumbs {
-		l.thumbs = make(map[string]postThumb)
-	}
 	l.loadingThumb[source] = true
 	load := l.callbacks.Image
 	go func() {
 		data, err := load(context.Background(), source)
 		thumb := postThumb{missing: err != nil || len(data) == 0}
 		if !thumb.missing {
-			if decoded, decodeErr := ui.DecodeImage(data); decodeErr != nil {
+			if decoded, decodeErr := decodeThumb(data); decodeErr != nil {
 				thumb = postThumb{missing: true}
 			} else {
 				thumb = postThumb{source: decoded}
@@ -772,7 +771,16 @@ func (l *List) loadThumb(source string) {
 		}
 		ctx.Post(func() {
 			delete(l.loadingThumb, source)
-			l.thumbs[source] = thumb
+			if bitmap, ok := thumb.source.(*ui.Bitmap); ok && !exifRotated(data) {
+				// The renderer uploads the bitmap when it draws; its CPU
+				// pixels can go until something needs them again, remade
+				// from the media cache this load came from. A rotated
+				// JPEG keeps its pixels: its restore would come back
+				// sideways, and the renderer declines a restore whose
+				// shape does not match the bitmap's.
+				bitmap.ReleasePixelsWith(thumbRestorer(load, source))
+			}
+			l.thumbs.put(source, thumb)
 			l.thumbVersion.Set(l.thumbVersion.Peek() + 1)
 		})
 	}()
