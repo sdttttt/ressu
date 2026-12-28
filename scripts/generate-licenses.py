@@ -8,10 +8,11 @@
 # The output is committed to the repository as a go:embed input. CI
 # re-runs this script and fails when the committed file drifts.
 #
-# Note: `go list -deps` reports the module set for the current GOOS. The
-# generated file has been verified identical across darwin/linux/windows;
-# if a platform-gated dependency is ever added, the Linux-only CI check may
-# not catch a Windows-only delta.
+# The Go module set is the union of all release target platforms below:
+# `go list -deps` only reports the modules of its target platform, and
+# platform-gated dependencies (e.g. golang.org/x/image, referenced from
+# linux/windows platform files of the UI layer) would be missing when the
+# script runs on a darwin machine, drifting from the CI-generated file.
 import json
 import os
 import re
@@ -43,6 +44,16 @@ LICENSE_FILE_CANDIDATES = [
     "copying",
     "copying.md",
     "copying.txt",
+]
+
+# Platforms the release pipeline cross-compiles for (darwin ships a
+# universal binary built from arm64); the license data must cover their
+# union. CGO is disabled explicitly because go list running on a matching
+# host platform would otherwise keep it enabled, unlike the cross builds.
+GO_TARGET_PLATFORMS = [
+    ("linux", "amd64"),
+    ("darwin", "arm64"),
+    ("windows", "amd64"),
 ]
 
 KIND_ORDER = ["go", "frontend"]
@@ -123,38 +134,57 @@ def find_license_file(directory):
 
 
 def collect_go_modules():
-    # List every third-party Go module linked into the binary from the
-    # workspace root, with its license text from the module cache.
-    result = subprocess.run(
-        ["go", "list", "-deps", "-f", GO_LIST_TEMPLATE, "all"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise GenerationError(f"go list failed: {result.stderr.strip()}")
-
+    # List every third-party Go module linked into any release build: run
+    # go list once per release target platform and union the results by
+    # module path, since a single run only covers that platform.
     entries = {}
-    for line in result.stdout.split("\n"):
-        if not line:
-            continue
-        parts = line.split("|")
-        if len(parts) != 3:
-            raise GenerationError(f"unexpected go list line: {line}")
-        module_path, version, module_dir = parts
-        # Main workspace modules carry an empty version; first-party paths are
-        # skipped defensively even though the version rule already excludes them.
-        if not version or module_path.startswith("github.com/sdttttt/ressu"):
-            continue
-        text = read_text(find_license_file(module_dir))
-        entries[module_path] = {
-            "kind": "go",
-            "name": module_path,
-            "version": version,
-            "license": detect_spdx(text, "Unknown"),
-            "url": f"https://pkg.go.dev/{module_path}@{version}",
-            "text": replace_crlf(text),
-        }
+    seen_versions = {}
+    for goos, goarch in GO_TARGET_PLATFORMS:
+        env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="0")
+        result = subprocess.run(
+            ["go", "list", "-deps", "-f", GO_LIST_TEMPLATE, "all"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if result.returncode != 0:
+            raise GenerationError(
+                f"go list failed for {goos}/{goarch}: {result.stderr.strip()}"
+            )
+
+        for line in result.stdout.split("\n"):
+            if not line:
+                continue
+            parts = line.split("|")
+            if len(parts) != 3:
+                raise GenerationError(f"unexpected go list line: {line}")
+            module_path, version, module_dir = parts
+            # Main workspace modules carry an empty version; first-party paths
+            # are skipped defensively even though the version rule excludes them.
+            if not version or module_path.startswith("github.com/sdttttt/ressu"):
+                continue
+            if module_path in entries:
+                # Platforms normally agree on the module set; keep the first
+                # copy and warn if they ever disagree on a version.
+                if seen_versions[module_path] != version:
+                    print(
+                        f"module {module_path} resolves to both "
+                        f"{seen_versions[module_path]} and {version}; "
+                        f"keeping {seen_versions[module_path]}",
+                        file=sys.stderr,
+                    )
+                continue
+            seen_versions[module_path] = version
+            text = read_text(find_license_file(module_dir))
+            entries[module_path] = {
+                "kind": "go",
+                "name": module_path,
+                "version": version,
+                "license": detect_spdx(text, "Unknown"),
+                "url": f"https://pkg.go.dev/{module_path}@{version}",
+                "text": replace_crlf(text),
+            }
     return list(entries.values())
 
 
