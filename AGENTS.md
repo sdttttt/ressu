@@ -39,7 +39,7 @@ Ressu 是一个免费的桌面 RSS 阅读器：Go 进程抓取、解析、持久
 
 | 层     | 选择                                                              |
 | ------ | ----------------------------------------------------------------- |
-| 外壳   | MyGO 0.11.1（`github.com/egoist/mygo`），Go，无 cgo，系统 WebView  |
+| 外壳   | MyGO 1.0.0-beta.17（`github.com/egoist/mygo`），Go，无 cgo，系统 WebView  |
 | 后端   | Go 1.27.5，`mmcdole/gofeed` 1.7，bbolt 1.5                        |
 | 前端   | Vite + SolidJS + TypeScript（最小依赖，Bun 管理），内嵌系统 WebView |
 | 存储   | 用户数据目录下的 bbolt 单文件数据库 `ressu.db`                     |

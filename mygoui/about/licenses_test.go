@@ -9,8 +9,8 @@ import (
 
 func TestLicensesDataIntegrity(t *testing.T) {
 	entries := loadLicenses()
-	if len(entries) < 25 {
-		t.Fatalf("embedded licenses data has %d entries, want at least 25", len(entries))
+	if len(entries) < 24 {
+		t.Fatalf("embedded licenses data has %d entries, want at least 24", len(entries))
 	}
 	if !slices.IsSortedFunc(entries, compareEntries) {
 		t.Error("embedded licenses data is not sorted by kind, name, and version")
