@@ -308,6 +308,24 @@ type Prefs struct {
 	ArticleFontFamily string  `json:"articleFontFamily"`
 	ArticleFontSize   int     `json:"articleFontSize"`   // custom article font size in px; zero follows the interface scale
 	ArticleLineHeight float64 `json:"articleLineHeight"` // article line height, DefaultArticleLineHeight out of the box
+	// ListThumbnails shows the preview images on article list cards. It is
+	// a pointer so an older database's prefs JSON, which has no such
+	// field, unmarshals to nil: nil keeps the feature on, the toggle only
+	// ever turns it off. Read it through ShowListThumbnails.
+	ListThumbnails *bool `json:"listThumbnails,omitempty"`
+}
+
+// boolPtr returns a pointer to value, for the preference fields whose
+// absent (nil) form means the default.
+func boolPtr(value bool) *bool {
+	return &value
+}
+
+// ShowListThumbnails reports whether article list cards draw their preview
+// images. A preference absent from the stored JSON (a nil pointer) means
+// on, so an upgrade never silently turns the thumbnails off.
+func (p Prefs) ShowListThumbnails() bool {
+	return p.ListThumbnails == nil || *p.ListThumbnails
 }
 
 // DefaultPrefs are the preferences of a new install.
@@ -331,6 +349,7 @@ func DefaultPrefs() Prefs {
 		ArticleFontFamily: FontFamilySystem,
 		ArticleFontSize:   0,
 		ArticleLineHeight: DefaultArticleLineHeight,
+		ListThumbnails:    boolPtr(true),
 	}
 }
 
@@ -377,6 +396,11 @@ func (p *Prefs) Normalize() {
 	if math.IsNaN(p.ArticleLineHeight) || p.ArticleLineHeight < MinArticleLineHeight ||
 		p.ArticleLineHeight > MaxArticleLineHeight {
 		p.ArticleLineHeight = DefaultArticleLineHeight
+	}
+	if p.ListThumbnails == nil {
+		// An older database's JSON has no such field: keep the thumbnails
+		// it has always shown.
+		p.ListThumbnails = boolPtr(true)
 	}
 }
 

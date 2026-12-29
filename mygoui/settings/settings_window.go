@@ -237,6 +237,14 @@ func (s *settingsView) draw() {
 							s.save()
 						})
 					}).Description("升序/降序按钮仍然可用，决定最新还是最旧在前。")
+					ui.Field("文章列表预览图", func() {
+						listThumbs := ui.NewSignal(s.prefs.ShowListThumbnails())
+						ui.Switch(listThumbs, "").OnChange(func() {
+							on := listThumbs.Get()
+							s.prefs.ListThumbnails = &on
+							s.save()
+						})
+					}).Description("关闭后文章列表卡片不再加载和显示预览缩略图，预计节省约 35 MB 常驻内存。")
 					ui.Field("打开文章时标记为已读", func() {
 						markRead := ui.NewSignal(s.prefs.MarkReadOnOpen)
 						ui.Switch(markRead, "").OnChange(func() {

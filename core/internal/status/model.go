@@ -59,6 +59,7 @@ type Snapshot struct {
 	FontSize         string
 	UIFontFamily     string
 	ReduceMotion     bool
+	ListThumbnails   bool
 	PostSort         string
 	Version          string
 	RelativeStart    time.Time
@@ -95,6 +96,7 @@ type Model struct {
 	font             string
 	uiFontFamily     string
 	reduceMotion     bool
+	listThumbnails   bool
 	postSort         string
 	version          string
 	changed          func()
@@ -104,12 +106,13 @@ type Model struct {
 // New creates a status model showing the application version.
 func New(version string) *Model {
 	return &Model{
-		theme:      store.ThemeSystem,
-		font:       store.FontSizeMedium,
-		postSort:   store.PostSortPublished,
-		sidebarTab: store.SidebarTabFeeds,
-		version:    version,
-		now:        time.Now,
+		theme:          store.ThemeSystem,
+		font:           store.FontSizeMedium,
+		postSort:       store.PostSortPublished,
+		sidebarTab:     store.SidebarTabFeeds,
+		listThumbnails: true,
+		version:        version,
+		now:            time.Now,
 	}
 }
 
@@ -284,6 +287,19 @@ func (m *Model) SetReduceMotion(reduced bool) {
 	}
 }
 
+// SetListThumbnails mirrors the preference that shows the article list's
+// preview thumbnails.
+func (m *Model) SetListThumbnails(shown bool) {
+	m.mu.Lock()
+	changed := m.listThumbnails != shown
+	m.listThumbnails = shown
+	callback := m.changed
+	m.mu.Unlock()
+	if changed && callback != nil {
+		callback()
+	}
+}
+
 // SetPostSort mirrors the article list's preferred sort field.
 func (m *Model) SetPostSort(sort string) {
 	m.mu.Lock()
@@ -413,6 +429,7 @@ func (m *Model) Snapshot() Snapshot {
 		FontSize:         m.font,
 		UIFontFamily:     m.uiFontFamily,
 		ReduceMotion:     m.reduceMotion,
+		ListThumbnails:   m.listThumbnails,
 		PostSort:         m.postSort,
 		Version:          m.version,
 		RelativeStart:    m.now(),

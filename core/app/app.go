@@ -298,10 +298,12 @@ func (a *App) OpenImage(ctx context.Context, parent WindowHandle, source, alt st
 	return a.ui.OpenImageViewer(parent, image.Data, image.ViewerURL, alt)
 }
 
-// ArticleImage loads an article image for native surfaces, such as the
-// article list thumbnails.
+// ArticleImage loads an article image for the article list's thumbnail
+// render path. With the list-thumbnail preference off it answers cached
+// bytes only, so no download serves a thumbnail no list draws; the image
+// viewer is unaffected and keeps loading through OpenImage.
 func (a *App) ArticleImage(ctx context.Context, source string) ([]byte, error) {
-	image, err := a.posts.LoadImage(ctx, source)
+	image, err := a.posts.LoadListImage(ctx, source)
 	if err != nil {
 		return nil, err
 	}

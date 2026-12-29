@@ -221,6 +221,13 @@ export interface Prefs {
   articleFontSize: number;
   /** article line height, DefaultArticleLineHeight out of the box */
   articleLineHeight: number;
+  /**
+   * ListThumbnails shows the preview images on article list cards. It is
+   * a pointer so an older database's prefs JSON, which has no such
+   * field, unmarshals to nil: nil keeps the feature on, the toggle only
+   * ever turns it off. Read it through ShowListThumbnails.
+   */
+  listThumbnails?: boolean;
 }
 
 /** SearchScope values of PostQuery.SearchScope. */

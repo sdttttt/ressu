@@ -195,6 +195,7 @@ func (h *Hub) applyLocked(e Event) {
 		h.model.SetListPercent(listPercent)
 		h.model.SetPostSort(e.Prefs.PostSort)
 		h.model.SetReduceMotion(e.Prefs.ReduceMotion)
+		h.model.SetListThumbnails(e.Prefs.ShowListThumbnails())
 		h.model.SetSidebarTab(e.Prefs.SidebarTab)
 	case EventSelectionChanged:
 		// The setters clear their counterpart: calling both on one event

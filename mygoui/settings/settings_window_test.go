@@ -176,3 +176,44 @@ func TestFontFamilyLabelAndValue(t *testing.T) {
 		t.Errorf("fontFamilyValue(custom) = %q, want %q", got, custom)
 	}
 }
+
+func TestSettingsViewListThumbnailToggle(t *testing.T) {
+	// The switch starts on (the default every install and every older
+	// database reads), shows the memory-savings hint, and a click saves
+	// the preference the list's bridge mirrors.
+	prefs := app.DefaultPrefs()
+	saved := make(chan app.Prefs, 1)
+	view := newTestView(t, prefs, func(next app.Prefs) (app.Prefs, error) {
+		saved <- next
+		return next, nil
+	})
+
+	tester := ui.NewTester(view.draw, settingsWidth, settingsHeight)
+	if !tester.HasText("文章列表预览图") {
+		t.Fatal("settings window is missing the list-thumbnail field")
+	}
+	if !tester.HasText("关闭后文章列表卡片不再加载和显示预览缩略图，预计节省约 35 MB 常驻内存。") {
+		t.Error("settings window is missing the list-thumbnail hint")
+	}
+	if !view.prefs.ShowListThumbnails() {
+		t.Fatal("the draft starts with the list thumbnails off")
+	}
+
+	if err := tester.Click("文章列表预览图"); err != nil {
+		t.Fatalf("click the list-thumbnail switch: %v", err)
+	}
+	select {
+	case next := <-saved:
+		if next.ShowListThumbnails() {
+			t.Error("clicking the switch saved the thumbnails on")
+		}
+		if next.ListThumbnails == nil {
+			t.Error("the saved preference left the pointer unset")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("clicking the switch did not save")
+	}
+	if !tester.HasText("已保存") {
+		t.Error("the save notice never showed")
+	}
+}

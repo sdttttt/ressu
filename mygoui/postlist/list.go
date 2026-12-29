@@ -147,10 +147,14 @@ type List struct {
 	rows              map[string]*postRowHandle
 
 	// Thumbnail cache; thumbVersion wakes the row conditions a landing
-	// concerns.
+	// concerns. thumbsOn mirrors the list-thumbnail preference: with it
+	// off the rows draw no image slot at all, and the epoch invalidates
+	// the loads in flight a switch landing abandons.
 	thumbs       *thumbCache
 	loadingThumb map[string]bool
 	thumbVersion *ui.Signal[int]
+	thumbsOn     *ui.Signal[bool]
+	thumbEpoch   atomic.Uint64
 }
 
 // New creates the native article list.
@@ -177,6 +181,7 @@ func New(model *app.Model, callbacks Callbacks) *List {
 		searchScope:  ui.NewSignal(0),
 		scroll:       ui.NewScrollState(),
 		thumbVersion: ui.NewSignal(0),
+		thumbsOn:     ui.NewSignal(true),
 		rows:         make(map[string]*postRowHandle),
 		thumbs:       newThumbCache(),
 		loadingThumb: make(map[string]bool),
@@ -270,6 +275,18 @@ func (l *List) View(st *ui.Store[app.Snapshot]) {
 			q.SortBy = app.SortField(v)
 			return q
 		})
+	})
+
+	// The thumbnail toggle lands as the preference save broadcasts: off
+	// drops the decoded pool, abandons the loads in flight, and lets the
+	// rows' Show conditions re-run without an image slot; on leaves the
+	// empty pool to the rows, which ask their images again.
+	listThumbs := st.Select(func(snap *app.Snapshot) bool { return snap.ListThumbnails })
+	ui.Watch(listThumbs.Get, func(on, _ bool) {
+		l.thumbsOn.Set(on)
+		if !on {
+			l.discardThumbs()
+		}
 	})
 
 	// A posts-data change (a finished refresh) reloads with the scroll
@@ -652,7 +669,7 @@ func (l *List) drawPost(
 					thumb, _ := l.thumbs.get(post.Image)
 					return thumb.source
 				}).
-					Fit(ui.Cover).Style(s.Width(sideOf), s.Height(sideOf), s.Radius(l.scaledBind(theme, 6)), s.AlignSelf(s.Center), s.NoShrink(true))
+					Fit(ui.Cover).Label(post.Title).Style(s.Width(sideOf), s.Height(sideOf), s.Radius(l.scaledBind(theme, 6)), s.AlignSelf(s.Center), s.NoShrink(true))
 			})
 		})
 	})
@@ -691,11 +708,13 @@ func (l *List) drawPost(
 	})
 }
 
-// showThumb reports whether the row draws its thumbnail now: the image
-// exists, decoded or known missing (the version signal tracks landings),
-// and the card grew past the minimum square.
+// showThumb reports whether the row draws its thumbnail now: the
+// preference is on, the image exists, decoded or known missing (the
+// version signal tracks landings), and the card grew past the minimum
+// square. With the preference off the row remakes without an image slot
+// and asks for no load.
 func (l *List) showThumb(post app.PostSummary, side func() float32) bool {
-	if post.Image == "" {
+	if post.Image == "" || !l.thumbsOn.Get() {
 		return false
 	}
 	l.thumbVersion.Get()
@@ -708,6 +727,16 @@ func (l *List) showThumb(post app.PostSummary, side func() float32) bool {
 		return false
 	}
 	return true
+}
+
+// discardThumbs drops the decoded thumbnail pool and its loading marks,
+// and invalidates the loads in flight: their landings compare the epoch
+// and drop themselves. It runs on the UI thread, in the toggle watch's
+// apply.
+func (l *List) discardThumbs() {
+	l.thumbs = newThumbCache()
+	l.loadingThumb = make(map[string]bool)
+	l.thumbEpoch.Add(1)
 }
 
 func (l *List) metaText(theme func() *ui.Theme, text func() string) ui.Element {
@@ -747,7 +776,7 @@ func (l *List) drawTagChips(theme func() *ui.Theme, tags []app.TagRef) {
 // thumbVersion bump wakes the row conditions the landing concerns — the
 // 0.11 loader invalidated the window from the goroutine.
 func (l *List) loadThumb(source string) {
-	if l.callbacks.Image == nil || l.loadingThumb[source] {
+	if l.callbacks.Image == nil || l.loadingThumb[source] || !l.thumbsOn.Peek() {
 		return
 	}
 	ctx := l.ctx.Load()
@@ -759,8 +788,18 @@ func (l *List) loadThumb(source string) {
 	}
 	l.loadingThumb[source] = true
 	load := l.callbacks.Image
+	epoch := l.thumbEpoch.Load()
 	go func() {
+		// A toggle landing invalidates the epoch: no list is drawing this
+		// image, so neither the download wait nor the decode is worth
+		// finishing.
+		if l.thumbEpoch.Load() != epoch {
+			return
+		}
 		data, err := load(context.Background(), source)
+		if l.thumbEpoch.Load() != epoch {
+			return
+		}
 		thumb := postThumb{missing: err != nil || len(data) == 0}
 		if !thumb.missing {
 			if decoded, decodeErr := decodeThumb(data); decodeErr != nil {
@@ -771,6 +810,11 @@ func (l *List) loadThumb(source string) {
 		}
 		ctx.Post(func() {
 			delete(l.loadingThumb, source)
+			if l.thumbEpoch.Load() != epoch {
+				// The toggle turned the thumbnails off meanwhile; the
+				// loading mark is already cleared for a switch back on.
+				return
+			}
 			if bitmap, ok := thumb.source.(*ui.Bitmap); ok && !exifRotated(data) {
 				// The renderer uploads the bitmap when it draws; its CPU
 				// pixels can go until something needs them again, remade

@@ -896,3 +896,147 @@ func TestPostListLoadsArticleThumbnails(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+func TestPostListThumbnailToggleDropsPoolAndRows(t *testing.T) {
+	// The toggle lands like any preference: off drops the decoded pool
+	// and its loading marks and asks for no further loads; on rebuilds
+	// the image slots and reloads the thumbnails into the empty pool.
+	// (The rows' a11y presence is not asserted here: the Tester viewport
+	// does not mount virtualized rows into the accessibility tree.)
+	model := app.NewStatusModel("")
+	model.SetAppearance(app.ThemeSystem, app.FontSizeSmall, "")
+	model.SetFeeds(app.StatusFeedsSnapshot{Unread: 1})
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	requested := make(chan string, 4)
+	postList := New(model, Callbacks{
+		List: func(app.PostQuery) (app.PostPage, error) {
+			return app.PostPage{
+				Posts:  []app.PostSummary{{FeedID: 1, GUID: "a", Title: "With image", Image: "https://example.com/a.png"}},
+				Total:  1,
+				Unread: 1,
+			}, nil
+		},
+		Image: func(_ context.Context, source string) ([]byte, error) {
+			requested <- source
+			return picture.Bytes(), nil
+		},
+	})
+	state := snapshotStore(model)
+
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
+	tester.UseScreenReader()
+	tester.Frame()
+	deadline := time.Now().Add(2 * time.Second)
+	for postList.thumbs.len() < 1 {
+		tester.Frame()
+		if time.Now().After(deadline) {
+			t.Fatal("the thumbnail never reached the pool")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tester.Frame()
+	// Drain the initial load's request first: the channel buffers it, and
+	// the off-state check below must only see requests made while off.
+	select {
+	case <-requested:
+	case <-time.After(time.Second):
+		t.Fatal("the initial thumbnail was never requested")
+	}
+
+	model.SetListThumbnails(false)
+	tester.Frame()
+	if postList.thumbs.len() != 0 {
+		t.Errorf("turning the toggle off kept %d decoded thumbnails", postList.thumbs.len())
+	}
+	if len(postList.loadingThumb) != 0 {
+		t.Errorf("turning the toggle off kept loading marks: %v", postList.loadingThumb)
+	}
+	select {
+	case source := <-requested:
+		t.Errorf("thumbnail %q was requested while the toggle is off", source)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Switching back on rebuilds the slots and reloads the thumbnails.
+	model.SetListThumbnails(true)
+	deadline = time.Now().Add(2 * time.Second)
+	for postList.thumbs.len() < 1 {
+		tester.Frame()
+		if time.Now().After(deadline) {
+			t.Fatal("the thumbnail never reloaded after the toggle returned on")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-requested:
+	case <-time.After(time.Second):
+		t.Fatal("switching back on did not reload the thumbnail")
+	}
+}
+
+func TestPostListThumbnailToggleAbandonsInFlightLoads(t *testing.T) {
+	// A load still in flight when the toggle turns off drops itself: its
+	// landing checks the epoch the toggle bumped and writes nothing.
+	model := app.NewStatusModel("")
+	model.SetAppearance(app.ThemeSystem, app.FontSizeSmall, "")
+	model.SetFeeds(app.StatusFeedsSnapshot{Unread: 1})
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	postList := New(model, Callbacks{
+		List: func(app.PostQuery) (app.PostPage, error) {
+			return app.PostPage{
+				Posts:  []app.PostSummary{{FeedID: 1, GUID: "a", Title: "With image", Image: "https://example.com/a.png"}},
+				Total:  1,
+				Unread: 1,
+			}, nil
+		},
+		Image: func(context.Context, string) ([]byte, error) {
+			<-release
+			return picture.Bytes(), nil
+		},
+	})
+	state := snapshotStore(model)
+
+	tester := ui.NewTester(func() { postList.View(state) }, 360, 520)
+	tester.Frame()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(postList.loadingThumb) < 1 {
+		tester.Frame()
+		if time.Now().After(deadline) {
+			t.Fatal("the thumbnail load never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	model.SetListThumbnails(false)
+	tester.Frame()
+	close(release)
+	deadline = time.Now().Add(2 * time.Second)
+	for len(postList.loadingThumb) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the abandoned load never settled")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tester.Frame()
+	if postList.thumbs.len() != 0 {
+		t.Errorf("the abandoned load landed in the pool: %d entries", postList.thumbs.len())
+	}
+}
+
+// hasAccessRole reports whether the accessibility tree holds a node of
+// the role.
+func hasAccessRole(tester *ui.Tester, role ui.AccessRole) bool {
+	for _, info := range tester.AccessAll() {
+		if info.Role == role {
+			return true
+		}
+	}
+	return false
+}

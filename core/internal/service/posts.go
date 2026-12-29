@@ -142,8 +142,8 @@ type ArticleImage struct {
 }
 
 // LoadImage validates and loads an article image in Go. Remote images are
-// loaded only from the local cache. The render path calls this per frame for
-// the article list thumbnails, so it stays synchronous and never queues.
+// loaded only from the local cache. The image viewer's download task calls
+// this per run, so it stays synchronous and never queues.
 func (p *Posts) LoadImage(ctx context.Context, source string) (ArticleImage, error) {
 	if p.media == nil {
 		return ArticleImage{}, errors.New("the image viewer is unavailable")
@@ -154,6 +154,26 @@ func (p *Posts) LoadImage(ctx context.Context, source string) (ArticleImage, err
 		return ArticleImage{}, fmt.Errorf("could not load the image: %w", err)
 	}
 	return p.readImage(entry)
+}
+
+// LoadListImage loads an article image for the article list's thumbnail
+// render path, the only surface the list-thumbnail preference governs.
+// The render path calls it per frame, so it stays synchronous and never
+// queues. With the preference off it answers a cached entry from its
+// stored bytes — kept readable, never deleted — but a miss refuses
+// without touching the network: no download serves a thumbnail no list
+// will draw. The image viewer keeps loading through LoadImage, which the
+// preference does not touch: the user opening a picture is an explicit
+// request of its own.
+func (p *Posts) LoadListImage(ctx context.Context, source string) (ArticleImage, error) {
+	if !p.store.Prefs().ShowListThumbnails() {
+		entry, ok := p.media.Peek(source)
+		if !ok {
+			return ArticleImage{}, media.ErrImageUnavailable
+		}
+		return p.readImage(entry)
+	}
+	return p.LoadImage(ctx, source)
 }
 
 // LoadImageForViewer loads an article image for the image viewer, which the

@@ -103,6 +103,7 @@ func Run() {
 	statusModel := appcore.NewStatusModel(app.Version())
 	statusModel.SetAppearance(prefs.Theme, prefs.FontSize, prefs.UIFontFamily)
 	statusModel.SetReduceMotion(prefs.ReduceMotion)
+	statusModel.SetListThumbnails(prefs.ShowListThumbnails())
 	sidebarPercent := float32(18)
 	if len(prefs.PaneSizes) == 2 {
 		sidebarPercent = float32(prefs.PaneSizes[0])
